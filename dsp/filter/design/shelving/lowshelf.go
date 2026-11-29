@@ -8,15 +8,14 @@ import (
 
 // poleParams holds the per-section analog prototype pole parameters for a
 // conjugate pair. For Butterworth, sigma = cos(alpha_m) and r2 = 1.
-// For Chebyshev I, sigma = sinh(v0)*sin(theta_m) and r2 = sigma^2 + omega^2.
 type poleParams struct {
 	sigma float64 // real part of the analog pole
 	r2    float64 // squared magnitude of the analog pole (sigma^2 + omega^2)
 }
 
 // sosParams holds the independent numerator and denominator analog prototype
-// parameters for a single second-order section. For Butterworth and Chebyshev I,
-// the numerator is derived from the denominator by scaling (σ→P·σ, R²→P²·R²).
+// parameters for a single second-order section. For the Butterworth shelf the
+// numerator is derived from the denominator by scaling (σ→P·σ, R²→P²·R²).
 type sosParams struct {
 	den poleParams // denominator: σ_den, R²_den
 	num poleParams // numerator: σ_num, R²_num
@@ -71,7 +70,8 @@ func bilinearFOS(K float64, fp fosParams) biquad.Coefficients {
 
 // lowShelfSOS computes a single second-order section where the numerator is
 // derived from the denominator by gain-scaling: σ_n = P·σ_d, R²_n = P²·R²_d.
-// This applies to Butterworth and Chebyshev I.
+// This Holters–Zölzer construction is exact only for Butterworth poles; for
+// any other pole set it does not give a shelf of the intended shape.
 func lowShelfSOS(K, P float64, pp poleParams) biquad.Coefficients {
 	return bilinearSOS(K, sosParams{
 		den: pp,
@@ -80,8 +80,7 @@ func lowShelfSOS(K, P float64, pp poleParams) biquad.Coefficients {
 }
 
 // lowShelfFOS computes a single first-order section where the numerator is
-// derived from the denominator by gain-scaling: σ_n = P·σ_d.
-// This applies to Butterworth and Chebyshev I.
+// derived from the denominator by gain-scaling: σ_n = P·σ_d (Butterworth).
 func lowShelfFOS(K, P, sigma float64) biquad.Coefficients {
 	return bilinearFOS(K, fosParams{denSigma: sigma, numSigma: P * sigma})
 }
@@ -105,40 +104,10 @@ func butterworthPoles(M int) (pairs []poleParams, realSigma float64) {
 	return
 }
 
-// chebyshev1Poles returns the analog prototype pole parameters for a
-// Chebyshev Type I shelving filter of order M with passband ripple rippleDB.
-//
-// The poles sit on an ellipse: p_m = −sinh(v0)·sin(θ_m) + j·cosh(v0)·cos(θ_m)
-// where v0 = arcsinh(1/ε)/M, ε = sqrt(10^(rippleDB/10) − 1), and
-// θ_m = (2m−1)/(2M)·π.
-func chebyshev1Poles(M int, rippleDB float64) (pairs []poleParams, realSigma float64) {
-	eps := math.Sqrt(math.Pow(10, rippleDB/10) - 1)
-	v0 := math.Asinh(1.0/eps) / float64(M)
-	sinhV0 := math.Sinh(v0)
-	coshV0 := math.Cosh(v0)
-
-	L := M / 2
-
-	pairs = make([]poleParams, L)
-	for m := 1; m <= L; m++ {
-		theta := float64(2*m-1) / float64(2*M) * math.Pi
-		s := sinhV0 * math.Sin(theta)
-		w := coshV0 * math.Cos(theta)
-		pairs[m-1] = poleParams{sigma: s, r2: s*s + w*w}
-	}
-
-	if M%2 == 1 {
-		// Real pole: theta = pi/2, so sin=1, cos=0.
-		realSigma = sinhV0
-	}
-
-	return
-}
-
 // lowShelfSections assembles the low-shelf biquad cascade from pole parameters.
 // K is the pre-warped frequency, P = g^(1/M), pairs are the conjugate-pair
 // pole parameters, and realSigma > 0 indicates an additional first-order section
-// (for odd M). Used by Butterworth and Chebyshev I.
+// (for odd M). Used by the Butterworth shelf.
 func lowShelfSections(K, P float64, pairs []poleParams, realSigma float64) []biquad.Coefficients {
 	n := len(pairs)
 

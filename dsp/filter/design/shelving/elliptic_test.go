@@ -13,7 +13,7 @@ import (
 // variants can share one test body.
 type shelfDesigner struct {
 	name string
-	fn   func(sampleRate, freqHz, gainDB, stopbandDB float64, order int) ([]biquad.Coefficients, error)
+	fn   func(sampleRate, freqHz, gainDB, flatRippleDB float64, order int) ([]biquad.Coefficients, error)
 }
 
 func shelfDesigners() []shelfDesigner {
@@ -24,21 +24,20 @@ func shelfDesigners() []shelfDesigner {
 }
 
 // cutoffTargetDB is the magnitude the package's shelving designers must reach at
-// the cutoff frequency: |H(f_c)|² = (G² + G0²)/2 (Holters & Zölzer, eq. 5).
+// the cutoff frequency: the geometric midpoint |H(f_c)| = sqrt(G).
 func cutoffTargetDB(gainDB float64) float64 {
-	g := db2Lin(gainDB)
-	return 10 * math.Log10((g*g+1)*0.5)
+	return gainDB / 2
 }
 
 // ==== validation ====
 
 func TestEllipticLowShelf_InvalidParams(t *testing.T) {
 	tests := []struct {
-		name       string
-		sr, freq   float64
-		gainDB     float64
-		stopbandDB float64
-		order      int
+		name         string
+		sr, freq     float64
+		gainDB       float64
+		flatRippleDB float64
+		order        int
 	}{
 		{"zero sample rate", 0, 1000, 12, 0.5, 4},
 		{"negative sample rate", -48000, 1000, 12, 0.5, 4},
@@ -48,16 +47,13 @@ func TestEllipticLowShelf_InvalidParams(t *testing.T) {
 		{"frequency above Nyquist", testSR, testSR, 12, 0.5, 4},
 		{"zero order", testSR, 1000, 12, 0.5, 0},
 		{"negative order", testSR, 1000, 12, 0.5, -2},
-		{"zero stopband", testSR, 1000, 12, 0, 4},
-		{"negative stopband", testSR, 1000, 12, -0.5, 4},
-		{"stopband above gain", testSR, 1000, 6, 12, 4},
-		{"stopband equal to gain", testSR, 1000, 6, 6, 4},
-		{"stopband leaves no room below shelf ripple", testSR, 1000, 0.04, 0.01, 4},
+		{"zero flatRipple", testSR, 1000, 12, 0, 4},
+		{"negative flatRipple", testSR, 1000, 12, -0.5, 4},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := EllipticLowShelf(tt.sr, tt.freq, tt.gainDB, tt.stopbandDB, tt.order); err == nil {
+			if _, err := EllipticLowShelf(tt.sr, tt.freq, tt.gainDB, tt.flatRippleDB, tt.order); err == nil {
 				t.Fatal("expected an error, got nil")
 			}
 		})
@@ -70,7 +66,7 @@ func TestEllipticHighShelf_InvalidParams(t *testing.T) {
 	}
 
 	if _, err := EllipticHighShelf(testSR, 1000, 12, 0, 4); err == nil {
-		t.Error("zero stopband should error")
+		t.Error("zero flatRipple should error")
 	}
 
 	if _, err := EllipticHighShelf(testSR, 1000, 12, 0.5, 0); err == nil {
@@ -86,13 +82,7 @@ func TestEllipticShelf_ZeroGain(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 
-			if len(sections) != 1 {
-				t.Fatalf("section count = %d, want 1 passthrough section", len(sections))
-			}
-
-			if got := cascadeMagnitudeDB(sections, 1000, testSR); !almostEqual(got, 0, 1e-12) {
-				t.Errorf("magnitude = %.6f dB, want 0", got)
-			}
+			assertIdentitySections(t, sections, 2)
 		})
 	}
 }
@@ -153,7 +143,7 @@ func TestEllipticShelf_CutoffAnchor(t *testing.T) {
 					}
 
 					got := cascadeMagnitudeDB(sections, freq, testSR)
-					if want := cutoffTargetDB(gain); math.Abs(got-want) > 1e-6 {
+					if want := cutoffTargetDB(gain); math.Abs(got-want) > anchorTol(sections, freq, testSR) {
 						t.Errorf("%s %s %s %s: |H(fc)| = %.9f dB, want %.9f",
 							design.name, orderName(order), gainName(gain), freqName(freq), got, want)
 					}
@@ -164,47 +154,45 @@ func TestEllipticShelf_CutoffAnchor(t *testing.T) {
 }
 
 func TestEllipticShelf_EndpointAnchors(t *testing.T) {
-	const stopbandDB = 0.5
+	const flatRippleDB = 0.5
 
-	gains := []float64{-24, -12, -6, 6, 12, 24}
+	gains := []float64{-24, -12, -6, -0.1, 0.1, 6, 12, 24}
 
 	for order := 1; order <= 8; order++ {
 		for _, gain := range gains {
-			// Even orders land on the ripple bound at the band edges, odd
-			// orders land on the nominal values.
-			shelfTol, flatTol := 1e-6, 1e-6
+			// Even orders land exactly on the (capped) ripple bounds at the
+			// band edges, odd orders on the nominal values.
+			shelf, flat := gain, 0.0
 			if order%2 == 0 {
-				shelfTol, flatTol = shelfRippleDB+1e-6, stopbandDB+1e-6
+				capDB := math.Abs(gain) / 4
+				shelf = gain - math.Copysign(math.Min(DefaultShelfRippleDB, capDB), gain)
+				flat = math.Copysign(math.Min(flatRippleDB, capDB), gain)
 			}
 
-			low, err := EllipticLowShelf(testSR, 1000, gain, stopbandDB, order)
+			low, err := EllipticLowShelf(testSR, 1000, gain, flatRippleDB, order)
 			if err != nil {
 				t.Fatalf("low %s %s: %v", orderName(order), gainName(gain), err)
 			}
 
-			if got := cascadeMagnitudeDB(low, 0, testSR); math.Abs(got-gain) > shelfTol {
-				t.Errorf("low %s %s: DC = %.6f dB, want %.6f (tol %.3f)",
-					orderName(order), gainName(gain), got, gain, shelfTol)
+			if got := dcGainDB(low); math.Abs(got-shelf) > 1e-9 {
+				t.Errorf("low %s %s: DC = %.12f dB, want %.12f", orderName(order), gainName(gain), got, shelf)
 			}
 
-			if got := cascadeMagnitudeDB(low, testSR/2, testSR); math.Abs(got) > flatTol {
-				t.Errorf("low %s %s: Nyquist = %.6f dB, want 0 (tol %.3f)",
-					orderName(order), gainName(gain), got, flatTol)
+			if got := nyquistGainDB(low); math.Abs(got-flat) > 1e-9 {
+				t.Errorf("low %s %s: Nyquist = %.12f dB, want %.12f", orderName(order), gainName(gain), got, flat)
 			}
 
-			high, err := EllipticHighShelf(testSR, 1000, gain, stopbandDB, order)
+			high, err := EllipticHighShelf(testSR, 1000, gain, flatRippleDB, order)
 			if err != nil {
 				t.Fatalf("high %s %s: %v", orderName(order), gainName(gain), err)
 			}
 
-			if got := cascadeMagnitudeDB(high, testSR/2, testSR); math.Abs(got-gain) > shelfTol {
-				t.Errorf("high %s %s: Nyquist = %.6f dB, want %.6f (tol %.3f)",
-					orderName(order), gainName(gain), got, gain, shelfTol)
+			if got := nyquistGainDB(high); math.Abs(got-shelf) > 1e-9 {
+				t.Errorf("high %s %s: Nyquist = %.12f dB, want %.12f", orderName(order), gainName(gain), got, shelf)
 			}
 
-			if got := cascadeMagnitudeDB(high, 0, testSR); math.Abs(got) > flatTol {
-				t.Errorf("high %s %s: DC = %.6f dB, want 0 (tol %.3f)",
-					orderName(order), gainName(gain), got, flatTol)
+			if got := dcGainDB(high); math.Abs(got-flat) > 1e-9 {
+				t.Errorf("high %s %s: DC = %.12f dB, want %.12f", orderName(order), gainName(gain), got, flat)
 			}
 		}
 	}
@@ -214,19 +202,19 @@ func TestEllipticShelf_EndpointAnchors(t *testing.T) {
 
 // TestEllipticLowShelf_FlatBandEquiripple checks the property that separates a
 // genuine elliptic design from a Butterworth one: once the response has entered
-// the reference band it never leaves the stopbandDB envelope again, and it
+// the reference band it never leaves the flatRippleDB envelope again, and it
 // oscillates there with exactly M-1 local extrema.
 func TestEllipticLowShelf_FlatBandEquiripple(t *testing.T) {
 	const (
-		steps      = 60000
-		stopbandDB = 0.5
+		steps        = 60000
+		flatRippleDB = 0.5
 	)
 
 	gains := []float64{-24, -12, -3, 3, 12, 24}
 
 	for order := 1; order <= 8; order++ {
 		for _, gain := range gains {
-			sections, err := EllipticLowShelf(testSR, 1000, gain, stopbandDB, order)
+			sections, err := EllipticLowShelf(testSR, 1000, gain, flatRippleDB, order)
 			if err != nil {
 				t.Fatalf("%s %s: %v", orderName(order), gainName(gain), err)
 			}
@@ -241,12 +229,12 @@ func TestEllipticLowShelf_FlatBandEquiripple(t *testing.T) {
 				freq := 1 + (testSR/2-2)*float64(i)/float64(steps-1)
 				mag := cascadeMagnitudeDB(sections, freq, testSR)
 
-				if !entered && math.Abs(mag) <= stopbandDB+1e-9 {
+				if !entered && math.Abs(mag) <= flatRippleDB+1e-9 {
 					entered = true
 				}
 
 				if entered {
-					if dev := math.Abs(mag) - stopbandDB; dev > worst {
+					if dev := math.Abs(mag) - flatRippleDB; dev > worst {
 						worst = dev
 					}
 
@@ -260,14 +248,14 @@ func TestEllipticLowShelf_FlatBandEquiripple(t *testing.T) {
 
 			if !entered {
 				t.Errorf("%s %s: response never reached the %.2f dB envelope",
-					orderName(order), gainName(gain), stopbandDB)
+					orderName(order), gainName(gain), flatRippleDB)
 
 				continue
 			}
 
-			if worst > 1e-6 {
+			if worst > 1e-9 {
 				t.Errorf("%s %s: flat band exceeds the %.2f dB envelope by %.3e dB",
-					orderName(order), gainName(gain), stopbandDB, worst)
+					orderName(order), gainName(gain), flatRippleDB, worst)
 			}
 
 			if extrema != order-1 {
@@ -279,7 +267,7 @@ func TestEllipticLowShelf_FlatBandEquiripple(t *testing.T) {
 }
 
 // TestEllipticLowShelf_ShelfBandRipple checks the mirrored bound on the shelf
-// side, which this library fixes at shelfRippleDB.
+// side, DefaultShelfRippleDB for EllipticLowShelf.
 func TestEllipticLowShelf_ShelfBandRipple(t *testing.T) {
 	const steps = 20000
 
@@ -301,12 +289,12 @@ func TestEllipticLowShelf_ShelfBandRipple(t *testing.T) {
 				freq := 1000 * (1 - float64(i)/float64(steps))
 				dev := math.Abs(cascadeMagnitudeDB(sections, freq, testSR) - gain)
 
-				if !entered && dev <= shelfRippleDB+1e-9 {
+				if !entered && dev <= DefaultShelfRippleDB+1e-9 {
 					entered = true
 				}
 
-				if entered && dev-shelfRippleDB > worst {
-					worst = dev - shelfRippleDB
+				if entered && dev-DefaultShelfRippleDB > worst {
+					worst = dev - DefaultShelfRippleDB
 				}
 			}
 
@@ -317,9 +305,9 @@ func TestEllipticLowShelf_ShelfBandRipple(t *testing.T) {
 				continue
 			}
 
-			if worst > 1e-6 {
+			if worst > 1e-9 {
 				t.Errorf("%s %s: shelf band exceeds the %.2f dB envelope by %.3e dB",
-					orderName(order), gainName(gain), shelfRippleDB, worst)
+					orderName(order), gainName(gain), DefaultShelfRippleDB, worst)
 			}
 		}
 	}
@@ -327,45 +315,16 @@ func TestEllipticLowShelf_ShelfBandRipple(t *testing.T) {
 
 // ==== reciprocity and sweeps ====
 
-// TestEllipticShelf_BoostCutInversion mirrors the Butterworth expectation.
-//
-// Cascading a boost with the matching cut does NOT give unity here: the
-// package-wide cutoff convention |H(f_c)|² = (G² + G0²)/2 is inherently
-// asymmetric between amplification and attenuation (Holters & Zölzer §2.3,
-// Fig. 3). Exact reciprocity would require the sqrt(G) cutoff of their eq. (11)
-// instead. So inversion is only asserted at the band edges and well away from
-// the transition, exactly as TestLowShelf_BoostCutInversion does.
+// TestEllipticShelf_BoostCutInversion: with the midpoint cutoff a cut is the
+// exact reciprocal of the boost (Holters & Zölzer eq. 11 generalised to every
+// family).
 func TestEllipticShelf_BoostCutInversion(t *testing.T) {
 	for _, design := range shelfDesigners() {
-		for order := 1; order <= 6; order++ {
-			boost, err := design.fn(testSR, 1000, 12, 0.5, order)
-			if err != nil {
-				t.Fatalf("boost %s: %v", orderName(order), err)
-			}
-
-			cut, err := design.fn(testSR, 1000, -12, 0.5, order)
-			if err != nil {
-				t.Fatalf("cut %s: %v", orderName(order), err)
-			}
-
-			combined := func(freq float64) float64 {
-				return cascadeMagnitudeDB(boost, freq, testSR) + cascadeMagnitudeDB(cut, freq, testSR)
-			}
-
-			// Band edges: inversion is exact up to the ripple bounds.
-			for _, freq := range []float64{1, testSR/2 - 1} {
-				if sum := combined(freq); math.Abs(sum) > 0.1 {
-					t.Errorf("%s %s %s: boost+cut = %.6f dB, want ~0",
-						design.name, orderName(order), freqName(freq), sum)
-				}
-			}
-
-			// Well away from the transition: inversion is close.
-			for _, freq := range []float64{50, 15000} {
-				if sum := combined(freq); math.Abs(sum) > 0.5 {
-					t.Errorf("%s %s %s: boost+cut = %.6f dB, want ~0",
-						design.name, orderName(order), freqName(freq), sum)
-				}
+		for order := 1; order <= 8; order++ {
+			for _, gain := range []float64{0.1, 1, 12, 24} {
+				assertReciprocal(t, func(fs, f, g float64, n int) ([]biquad.Coefficients, error) {
+					return design.fn(fs, f, g, 0.5, n)
+				}, gain, order)
 			}
 		}
 	}
@@ -386,20 +345,20 @@ func TestEllipticShelf_VariousFrequencies(t *testing.T) {
 	}
 }
 
-func TestEllipticShelf_VariousStopband(t *testing.T) {
-	stopbands := []float64{0.05, 0.1, 0.25, 0.5, 1.0, 2.0}
+func TestEllipticShelf_VariousFlatRipple(t *testing.T) {
+	flatRipples := []float64{0.05, 0.1, 0.25, 0.5, 1.0, 2.0}
 
 	for _, design := range shelfDesigners() {
-		for _, stopband := range stopbands {
-			sections, err := design.fn(testSR, 1000, 18, stopband, 6)
+		for _, flatRipple := range flatRipples {
+			sections, err := design.fn(testSR, 1000, 18, flatRipple, 6)
 			if err != nil {
-				t.Fatalf("%s stopband %.2f: %v", design.name, stopband, err)
+				t.Fatalf("%s flatRipple %.2f: %v", design.name, flatRipple, err)
 			}
 
 			allPolesStable(t, sections)
 
-			if got, want := cascadeMagnitudeDB(sections, 1000, testSR), cutoffTargetDB(18); math.Abs(got-want) > 1e-6 {
-				t.Errorf("%s stopband %.2f: |H(fc)| = %.9f dB, want %.9f", design.name, stopband, got, want)
+			if got, want := cascadeMagnitudeDB(sections, 1000, testSR), cutoffTargetDB(18); math.Abs(got-want) > anchorTol(sections, 1000, testSR) {
+				t.Errorf("%s flatRipple %.2f: |H(fc)| = %.9f dB, want %.9f", design.name, flatRipple, got, want)
 			}
 		}
 	}
@@ -409,8 +368,8 @@ func TestEllipticShelf_VariousStopband(t *testing.T) {
 
 const ellipticGridMaxExamples = 8
 
-func ellipticGridCaseName(gainDB, stopbandDB float64, order int, cutoffHz float64) string {
-	return fmt.Sprintf("G%+.1f_SB%.2f_M%d_F%.0f", gainDB, stopbandDB, order, cutoffHz)
+func ellipticGridCaseName(gainDB, flatRippleDB float64, order int, cutoffHz float64) string {
+	return fmt.Sprintf("G%+.1f_FR%.2f_M%d_F%.0f", gainDB, flatRippleDB, order, cutoffHz)
 }
 
 func ellipticAppendFailure(examples *[]string, msg string) {
@@ -422,7 +381,7 @@ func ellipticAppendFailure(examples *[]string, msg string) {
 func TestEllipticShelf_CutoffAnchorGrid(t *testing.T) {
 	orders := []int{1, 2, 3, 4, 6, 8}
 	cutoffs := []float64{300, 1000, 3000}
-	stopbands := []float64{0.1, 0.5, 1.0}
+	flatRipples := []float64{0.1, 0.5, 1.0}
 	gains := []float64{-24, -12, -6, -3, 3, 6, 12, 24}
 
 	var examples []string
@@ -432,30 +391,26 @@ func TestEllipticShelf_CutoffAnchorGrid(t *testing.T) {
 	for _, design := range shelfDesigners() {
 		for _, order := range orders {
 			for _, cutoff := range cutoffs {
-				for _, stopband := range stopbands {
+				for _, flatRipple := range flatRipples {
 					for _, gain := range gains {
-						if stopband >= math.Abs(gain) {
-							continue
-						}
-
 						total++
 
-						sections, err := design.fn(testSR, cutoff, gain, stopband, order)
+						sections, err := design.fn(testSR, cutoff, gain, flatRipple, order)
 						if err != nil {
 							failed++
 
 							ellipticAppendFailure(&examples, fmt.Sprintf("%s %s: %v",
-								design.name, ellipticGridCaseName(gain, stopband, order, cutoff), err))
+								design.name, ellipticGridCaseName(gain, flatRipple, order, cutoff), err))
 
 							continue
 						}
 
 						got := cascadeMagnitudeDB(sections, cutoff, testSR)
-						if want := cutoffTargetDB(gain); math.Abs(got-want) > 1e-6 {
+						if want := cutoffTargetDB(gain); math.Abs(got-want) > anchorTol(sections, cutoff, testSR) {
 							failed++
 
 							ellipticAppendFailure(&examples, fmt.Sprintf("%s %s: |H(fc)| = %.9f dB, want %.9f",
-								design.name, ellipticGridCaseName(gain, stopband, order, cutoff), got, want))
+								design.name, ellipticGridCaseName(gain, flatRipple, order, cutoff), got, want))
 						}
 					}
 				}
@@ -472,7 +427,7 @@ func TestEllipticShelf_CutoffAnchorGrid(t *testing.T) {
 func TestEllipticShelf_StabilityGrid(t *testing.T) {
 	orders := []int{1, 2, 3, 4, 5, 6, 8, 10}
 	cutoffs := []float64{50, 300, 1000, 3000, 12000}
-	stopbands := []float64{0.1, 0.5, 1.0}
+	flatRipples := []float64{0.1, 0.5, 1.0}
 	gains := []float64{-30, -12, -3, 3, 12, 30}
 
 	var examples []string
@@ -482,32 +437,26 @@ func TestEllipticShelf_StabilityGrid(t *testing.T) {
 	for _, design := range shelfDesigners() {
 		for _, order := range orders {
 			for _, cutoff := range cutoffs {
-				for _, stopband := range stopbands {
+				for _, flatRipple := range flatRipples {
 					for _, gain := range gains {
-						if stopband >= math.Abs(gain) {
-							continue
-						}
-
 						total++
 
-						sections, err := design.fn(testSR, cutoff, gain, stopband, order)
+						sections, err := design.fn(testSR, cutoff, gain, flatRipple, order)
 						if err != nil {
 							failed++
 
 							ellipticAppendFailure(&examples, fmt.Sprintf("%s %s: %v",
-								design.name, ellipticGridCaseName(gain, stopband, order, cutoff), err))
+								design.name, ellipticGridCaseName(gain, flatRipple, order, cutoff), err))
 
 							continue
 						}
 
 						for i, s := range sections {
-							unstable := math.Abs(s.A2) >= 1.0 ||
-								(s.A2 != 0 && math.Abs(s.A1) >= 1.0+s.A2)
-							if unstable {
+							if !sectionStable(s) {
 								failed++
 
 								ellipticAppendFailure(&examples, fmt.Sprintf("%s %s: section %d unstable (A1=%.6f A2=%.6f)",
-									design.name, ellipticGridCaseName(gain, stopband, order, cutoff), i, s.A1, s.A2))
+									design.name, ellipticGridCaseName(gain, flatRipple, order, cutoff), i, s.A1, s.A2))
 
 								break
 							}
@@ -522,4 +471,139 @@ func TestEllipticShelf_StabilityGrid(t *testing.T) {
 		t.Fatalf("stability grid failures: %d/%d cases failed. First %d:\n%s",
 			failed, total, len(examples), strings.Join(examples, "\n"))
 	}
+}
+
+// ==== shelf-side ripple parameter ====
+
+// TestEllipticShelf_DefaultShelfRipple: the four-argument designers are the
+// Ripples variants with DefaultShelfRippleDB.
+func TestEllipticShelf_DefaultShelfRipple(t *testing.T) {
+	for order := 1; order <= 6; order++ {
+		a, err := EllipticLowShelf(testSR, 1000, 9, 0.3, order)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		b, err := EllipticLowShelfRipples(testSR, 1000, 9, DefaultShelfRippleDB, 0.3, order)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		c, err := EllipticHighShelf(testSR, 1000, 9, 0.3, order)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		d, err := EllipticHighShelfRipples(testSR, 1000, 9, DefaultShelfRippleDB, 0.3, order)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for i := range a {
+			if a[i] != b[i] || c[i] != d[i] {
+				t.Fatalf("%s section %d differs from the Ripples variant", orderName(order), i)
+			}
+		}
+	}
+}
+
+// TestEllipticShelf_ShelfRippleParameter: the shelf-side ripple is honoured:
+// even orders sit on it at the band edge, the shelf band stays inside it, and
+// a wider shelf ripple steepens the transition.
+func TestEllipticShelf_ShelfRippleParameter(t *testing.T) {
+	for _, shelfRipple := range []float64{0.01, 0.2, 1} {
+		for _, gain := range []float64{-12, 12} {
+			for _, order := range []int{2, 3, 4} {
+				low, err := EllipticLowShelfRipples(testSR, 1000, gain, shelfRipple, 0.5, order)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				want := gain
+				if order%2 == 0 {
+					want = gain - math.Copysign(shelfRipple, gain)
+				}
+
+				if got := dcGainDB(low); math.Abs(got-want) > 1e-9 {
+					t.Errorf("shelf %.2f %+g %s: DC = %.12f dB, want %.12f", shelfRipple, gain, orderName(order), got, want)
+				}
+
+				checkEnvelope(t, fmt.Sprintf("shelf %.2f %+g %s", shelfRipple, gain, orderName(order)),
+					familyCase{shelfRipple: shelfRipple, flatRipple: 0.5}, low, 1000, gain)
+
+				high, err := EllipticHighShelfRipples(testSR, 1000, gain, shelfRipple, 0.5, order)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if got := nyquistGainDB(high); math.Abs(got-want) > 1e-9 {
+					t.Errorf("high shelf %.2f %+g %s: Nyquist = %.12f dB, want %.12f", shelfRipple, gain, orderName(order), got, want)
+				}
+			}
+		}
+	}
+
+	narrow, err := EllipticLowShelfRipples(testSR, 1000, 12, 0.01, 0.5, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wide, err := EllipticLowShelfRipples(testSR, 1000, 12, 1, 0.5, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Transition width: frequency ratio between the 9 dB and 3 dB crossings,
+	// both inside the monotonic transition for either design.
+	width := func(s []biquad.Coefficients) float64 {
+		return crossingHz(s, 3) / crossingHz(s, 9)
+	}
+
+	if n, w := width(narrow), width(wide); w >= n {
+		t.Errorf("wider shelf ripple should steepen the transition: 9→3 dB ratio %.4f (1 dB) vs %.4f (0.01 dB)", w, n)
+	}
+
+	if _, err := EllipticLowShelfRipples(testSR, 1000, 12, 0, 0.5, 4); err == nil {
+		t.Error("zero shelf ripple should error")
+	}
+
+	if _, err := EllipticHighShelfRipples(testSR, 1000, 12, math.NaN(), 0.5, 4); err == nil {
+		t.Error("NaN shelf ripple should error")
+	}
+}
+
+// TestEllipticShelf_GainDistributed: the shelf gain is spread evenly instead
+// of sitting in the first biquad, every section carrying H(DC)^(1/n).
+func TestEllipticShelf_GainDistributed(t *testing.T) {
+	for _, gain := range []float64{-24, 12} {
+		for order := 2; order <= 8; order++ {
+			sections, err := EllipticLowShelf(testSR, 1000, gain, 0.5, order)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			per := dcGainDB(sections) / float64(len(sections))
+			for i, s := range sections {
+				if got := dcGainDB([]biquad.Coefficients{s}); !relClose(got, per, 1e-9) {
+					t.Errorf("%+g dB %s section %d: DC %.9f dB, want %.9f", gain, orderName(order), i, got, per)
+				}
+			}
+		}
+	}
+}
+
+// crossingHz bisects (geometrically) for the frequency where a decreasing
+// low-shelf boost crosses levelDB. The level must be crossed exactly once.
+func crossingHz(sections []biquad.Coefficients, levelDB float64) float64 {
+	lo, hi := 1.0, testSR/2-1
+	for range 200 {
+		mid := math.Sqrt(lo * hi)
+		if cascadeMagnitudeDB(sections, mid, testSR) > levelDB {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+
+	return lo
 }

@@ -2,7 +2,6 @@ package shelving
 
 import (
 	"math"
-	"math/cmplx"
 	"testing"
 )
 
@@ -56,14 +55,7 @@ func TestLowShelf_ZeroGain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(sections) != 1 {
-		t.Fatalf("expected 1 passthrough section, got %d", len(sections))
-	}
-
-	mag := cascadeMagnitudeDB(sections, 1000, testSR)
-	if !almostEqual(mag, 0, 1e-10) {
-		t.Errorf("zero gain: mag = %v dB, expected 0", mag)
-	}
+	assertIdentitySections(t, sections, 2)
 }
 
 func TestHighShelf_ZeroGain(t *testing.T) {
@@ -72,9 +64,7 @@ func TestHighShelf_ZeroGain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(sections) != 1 {
-		t.Fatalf("expected 1 passthrough section, got %d", len(sections))
-	}
+	assertIdentitySections(t, sections, 2)
 }
 
 // ============================================================
@@ -145,8 +135,8 @@ func TestLowShelf_DCGain(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			dcMag := cascadeMagnitudeDB(sections, 1, testSR)
-			if !almostEqual(dcMag, gainDB, 0.1) {
+			dcMag := dcGainDB(sections)
+			if !absClose(dcMag, gainDB, 1e-9) {
 				t.Errorf("DC gain = %.4f dB, expected %.4f dB", dcMag, gainDB)
 			}
 		})
@@ -161,8 +151,8 @@ func TestLowShelf_NyquistGain(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			nyqMag := cascadeMagnitudeDB(sections, testSR/2-1, testSR)
-			if math.Abs(nyqMag) > 0.1 {
+			nyqMag := nyquistGainDB(sections)
+			if math.Abs(nyqMag) > 1e-9 {
 				t.Errorf("Nyquist gain = %.4f dB, expected ~0 dB", nyqMag)
 			}
 		})
@@ -170,20 +160,47 @@ func TestLowShelf_NyquistGain(t *testing.T) {
 }
 
 func TestLowShelf_CutoffGain(t *testing.T) {
-	// At the cutoff frequency, |H|^2 = (g^2 + 1) / 2 (Eq. 5).
-	gainDB := 12.0
-	g := db2Lin(gainDB)
-	expectedPower := (g*g + 1) / 2
-	expectedDB := 10 * math.Log10(expectedPower)
+	// The cutoff is the geometric midpoint: |H(fc)| = sqrt(G), gainDB/2 in dB.
+	for _, gainDB := range []float64{-24, -12, -3, 3, 12, 24} {
+		for _, M := range []int{1, 2, 5, 6} {
+			sections, err := ButterworthLowShelf(testSR, 1000, gainDB, M)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	sections, err := ButterworthLowShelf(testSR, 1000, gainDB, 6)
-	if err != nil {
-		t.Fatal(err)
+			if got := cascadeMagnitudeDB(sections, 1000, testSR); !absClose(got, gainDB/2, 1e-9) {
+				t.Errorf("M=%d %+g dB: cutoff gain = %.12f dB, expected %.12f dB", M, gainDB, got, gainDB/2)
+			}
+		}
 	}
+}
 
-	cutoffMag := cascadeMagnitudeDB(sections, 1000, testSR)
-	if !almostEqual(cutoffMag, expectedDB, 0.2) {
-		t.Errorf("cutoff gain = %.4f dB, expected %.4f dB", cutoffMag, expectedDB)
+// TestButterworthShelf_AnalyticMagnitude compares the cascade with the
+// closed form |H|² = (Ω^(2M) + (P·Kd)^(2M)) / (Ω^(2M) + Kd^(2M)),
+// Ω = tan(πf/fs), P = g^(1/M), Kd = tan(πfc/fs)·g^(−1/(2M)).
+func TestButterworthShelf_AnalyticMagnitude(t *testing.T) {
+	for _, gainDB := range []float64{-18, -2, 7, 20} {
+		for M := 1; M <= 9; M++ {
+			sections, err := ButterworthLowShelf(testSR, 800, gainDB, M)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			g := db2Lin(gainDB)
+			m := float64(M)
+			kd := math.Tan(math.Pi*800/testSR) * math.Pow(g, -0.5/m)
+			kn := kd * math.Pow(g, 1/m)
+
+			for i := 1; i < 400; i++ {
+				f := testSR / 2 * float64(i) / 400
+				w := math.Tan(math.Pi * f / testSR)
+				want := 10 * math.Log10((math.Pow(w, 2*m)+math.Pow(kn, 2*m))/(math.Pow(w, 2*m)+math.Pow(kd, 2*m)))
+
+				if got := cascadeMagnitudeDB(sections, f, testSR); !absClose(got, want, 1e-9) {
+					t.Fatalf("M=%d %+g dB f=%g: %.12f dB, want %.12f", M, gainDB, f, got, want)
+				}
+			}
+		}
 	}
 }
 
@@ -199,8 +216,8 @@ func TestHighShelf_NyquistGain(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			nyqMag := cascadeMagnitudeDB(sections, testSR/2-1, testSR)
-			if !almostEqual(nyqMag, gainDB, 0.2) {
+			nyqMag := nyquistGainDB(sections)
+			if !absClose(nyqMag, gainDB, 1e-9) {
 				t.Errorf("Nyquist gain = %.4f dB, expected %.4f dB", nyqMag, gainDB)
 			}
 		})
@@ -215,8 +232,8 @@ func TestHighShelf_DCGain(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			dcMag := cascadeMagnitudeDB(sections, 1, testSR)
-			if math.Abs(dcMag) > 0.1 {
+			dcMag := dcGainDB(sections)
+			if math.Abs(dcMag) > 1e-9 {
 				t.Errorf("DC gain = %.4f dB, expected ~0 dB", dcMag)
 			}
 		})
@@ -258,65 +275,12 @@ func TestHighShelf_Stability(t *testing.T) {
 // ============================================================
 
 func TestLowShelf_BoostCutInversion(t *testing.T) {
-	// The Holters/Zölzer Butterworth shelving design has a known asymmetry
-	// between boost and cut (paper Section 2.1), so exact inversion only
-	// holds at DC and Nyquist. We test those plus well-separated frequencies.
-	boost, err := ButterworthLowShelf(testSR, 1000, 12, 6)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cut, err := ButterworthLowShelf(testSR, 1000, -12, 6)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// DC and Nyquist: exact inversion.
-	for _, freq := range []float64{1, testSR/2 - 1} {
-		hBoost := cascadeResponse(boost, freq, testSR)
-		hCut := cascadeResponse(cut, freq, testSR)
-		hCombined := hBoost * hCut
-
-		magDB := 20 * math.Log10(cmplx.Abs(hCombined))
-		if math.Abs(magDB) > 0.1 {
-			t.Errorf("freq=%v: boost*cut = %.4f dB, expected ~0 dB", freq, magDB)
-		}
-	}
-
-	// Well away from transition: inversion is close.
-	for _, freq := range []float64{50, 15000} {
-		hBoost := cascadeResponse(boost, freq, testSR)
-		hCut := cascadeResponse(cut, freq, testSR)
-		hCombined := hBoost * hCut
-
-		magDB := 20 * math.Log10(cmplx.Abs(hCombined))
-		if math.Abs(magDB) > 0.5 {
-			t.Errorf("freq=%v: boost*cut = %.4f dB, expected ~0 dB", freq, magDB)
-		}
-	}
+	// With the midpoint cutoff, a cut is the exact reciprocal of the boost.
+	assertReciprocal(t, ButterworthLowShelf, 12, 6)
 }
 
 func TestHighShelf_BoostCutInversion(t *testing.T) {
-	boost, err := ButterworthHighShelf(testSR, 1000, 12, 6)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cut, err := ButterworthHighShelf(testSR, 1000, -12, 6)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for _, freq := range []float64{1, 50, 15000, testSR/2 - 1} {
-		hBoost := cascadeResponse(boost, freq, testSR)
-		hCut := cascadeResponse(cut, freq, testSR)
-		hCombined := hBoost * hCut
-
-		magDB := 20 * math.Log10(cmplx.Abs(hCombined))
-		if math.Abs(magDB) > 0.5 {
-			t.Errorf("freq=%v: boost*cut = %.4f dB, expected ~0 dB", freq, magDB)
-		}
-	}
+	assertReciprocal(t, ButterworthHighShelf, 12, 6)
 }
 
 // ============================================================
@@ -333,13 +297,13 @@ func TestLowShelf_VariousOrders(t *testing.T) {
 
 			allPolesStable(t, sections)
 
-			dcMag := cascadeMagnitudeDB(sections, 1, testSR)
-			if !almostEqual(dcMag, 12, 0.1) {
+			dcMag := dcGainDB(sections)
+			if !absClose(dcMag, 12, 1e-9) {
 				t.Errorf("M=%d: DC gain = %.4f dB, expected ~12 dB", M, dcMag)
 			}
 
-			nyqMag := cascadeMagnitudeDB(sections, testSR/2-1, testSR)
-			if math.Abs(nyqMag) > 0.1 {
+			nyqMag := nyquistGainDB(sections)
+			if math.Abs(nyqMag) > 1e-9 {
 				t.Errorf("M=%d: Nyquist gain = %.4f dB, expected ~0 dB", M, nyqMag)
 			}
 		})
@@ -360,8 +324,8 @@ func TestLowShelf_VariousFrequencies(t *testing.T) {
 
 			allPolesStable(t, sections)
 
-			dcMag := cascadeMagnitudeDB(sections, 1, testSR)
-			if !almostEqual(dcMag, 12, 0.1) {
+			dcMag := dcGainDB(sections)
+			if !absClose(dcMag, 12, 1e-9) {
 				t.Errorf("freq=%v: DC gain = %.4f dB, expected ~12 dB", freq, dcMag)
 			}
 		})
@@ -378,8 +342,8 @@ func TestHighShelf_VariousFrequencies(t *testing.T) {
 
 			allPolesStable(t, sections)
 
-			nyqMag := cascadeMagnitudeDB(sections, testSR/2-1, testSR)
-			if !almostEqual(nyqMag, 12, 0.2) {
+			nyqMag := nyquistGainDB(sections)
+			if !absClose(nyqMag, 12, 1e-9) {
 				t.Errorf("freq=%v: Nyquist gain = %.4f dB, expected ~12 dB", freq, nyqMag)
 			}
 		})
@@ -400,8 +364,8 @@ func TestLowShelf_ExtremeGains(t *testing.T) {
 
 			allPolesStable(t, sections)
 
-			dcMag := cascadeMagnitudeDB(sections, 1, testSR)
-			if !almostEqual(dcMag, gainDB, 0.2) {
+			dcMag := dcGainDB(sections)
+			if !absClose(dcMag, gainDB, 1e-9) {
 				t.Errorf("DC gain = %.4f dB, expected %.4f dB", dcMag, gainDB)
 			}
 		})
@@ -420,7 +384,7 @@ func TestLowShelf_Monotonic(t *testing.T) {
 
 	// For a boost low-shelf, magnitude should decrease monotonically
 	// from DC to Nyquist.
-	prevMag := cascadeMagnitudeDB(sections, 1, testSR)
+	prevMag := dcGainDB(sections)
 	for f := 10.0; f < testSR/2-10; f += 10 {
 		mag := cascadeMagnitudeDB(sections, f, testSR)
 		if mag > prevMag+0.01 {
@@ -440,7 +404,7 @@ func TestHighShelf_Monotonic(t *testing.T) {
 
 	// For a boost high-shelf, magnitude should increase monotonically
 	// from DC to Nyquist.
-	prevMag := cascadeMagnitudeDB(sections, 1, testSR)
+	prevMag := dcGainDB(sections)
 	for f := 10.0; f < testSR/2-10; f += 10 {
 		mag := cascadeMagnitudeDB(sections, f, testSR)
 		if mag < prevMag-0.01 {
@@ -453,7 +417,7 @@ func TestHighShelf_Monotonic(t *testing.T) {
 }
 
 // ============================================================
-// Chebyshev Type I: parameter validation
+// Holters & Zölzer design example
 // ============================================================
 
 func TestPaperDesignExample(t *testing.T) {
@@ -461,7 +425,7 @@ func TestPaperDesignExample(t *testing.T) {
 	// K = tan(pi * 300 / 48000) = tan(0.019635) ~ 0.019637
 	// Verify K computation.
 	K := math.Tan(math.Pi * 300 / 48000)
-	if !almostEqual(K, 0.019637, 1e-4) {
+	if !absClose(K, 0.019637, 1e-6) {
 		t.Errorf("K = %v, expected ~0.019637", K)
 	}
 
@@ -475,14 +439,10 @@ func TestPaperDesignExample(t *testing.T) {
 
 			allPolesStable(t, sections)
 
-			dcMag := cascadeMagnitudeDB(sections, 1, 48000)
-			if !almostEqual(dcMag, -5, 0.1) {
+			dcMag := dcGainDB(sections)
+			if !absClose(dcMag, -5, 1e-9) {
 				t.Errorf("DC gain = %.4f dB, expected -5 dB", dcMag)
 			}
 		})
 	}
 }
-
-// ============================================================
-// Chebyshev Type II: parameter validation
-// ============================================================

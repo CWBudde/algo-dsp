@@ -55,8 +55,15 @@ func TestBuiltInDesignerShelfEndpointsAndSmallGain(t *testing.T) {
 					h *= chain.Section(i).Response(probe, 48000)
 				}
 
+				// Even-order Chebyshev I shelves sit on their ripple bound
+				// (capped at |gain|/4) at the shelf endpoint.
+				tol := .06
+				if family == "chebyshev1" {
+					tol = math.Min(chebyshevRippleFromShape(.707), math.Abs(gain)/4) + 1e-9
+				}
+
 				db := 20 * math.Log10(cmplx.Abs(h))
-				if math.Abs(db-gain) > .06 {
+				if math.Abs(db-gain) > tol {
 					t.Fatalf("%s %s gain%g endpoint%g", family, kind, gain, db)
 				}
 			}

@@ -38,14 +38,11 @@ func GraphicEQ(sampleRate float64, centers, gainsDB []float64, order int) ([]biq
 			continue
 		}
 
+		// The shelving designers place the midpoint delta/2 dB exactly at
+		// freqHz, so boost and cut transitions are reciprocal.
 		boundary := math.Sqrt(centers[i-1]) * math.Sqrt(centers[i])
-		// The shelf's analog poles/zeros differ by P=10^(delta/(20*order)).
-		// Center them around the prewarped boundary using sqrt(P), so boost
-		// and cut have reciprocal responses and cross at exactly delta/2 dB.
-		warped := math.Tan(math.Pi*boundary/sampleRate) * math.Pow(10, delta/(40*float64(order)))
-		frequency := sampleRate / math.Pi * math.Atan(warped)
 
-		sections, err := shelving.ButterworthHighShelf(sampleRate, frequency, delta, order)
+		sections, err := shelving.ButterworthHighShelf(sampleRate, boundary, delta, order)
 		if err != nil {
 			return nil, fmt.Errorf("graphic EQ: transition %d: %w", i, err)
 		}
