@@ -11,8 +11,9 @@
 // [GraphicEQ] designs a complete equalizer with complementary transitions,
 // keeping equal neighboring gains flat instead of adding overlapping boosts.
 //
-// The sub-package design/band provides high-order graphic EQ band designers
-// (Butterworth, Chebyshev, Elliptic) returning cascaded biquad sections.
+// The sub-package design/band provides high-order peaking (band) designers
+// (Butterworth, Chebyshev I/II, elliptic) returning cascaded biquad sections;
+// band.DesignPeak takes the full parameter model (width level, order, ripples).
 //
 // The package also has one FIR designer: [Firwin2] designs a linear-phase FIR
 // filter from a piecewise-linear magnitude response by the windowed

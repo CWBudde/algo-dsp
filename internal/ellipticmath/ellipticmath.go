@@ -124,6 +124,28 @@ func SymmetricRemainder(x, y float64) float64 {
 	return z - y*math.Copysign(correction, z)
 }
 
+// stableAcos returns acos(w) = π/2 + j·log(j·w + sqrt(1 − w²)).
+//
+// cmplx.Acos evaluates the logarithm's argument as written, which cancels
+// catastrophically when j·w and the square root have opposite signs and
+// |w| is large: for w = j·1e8 it is off by a factor of four after the
+// inverse. Because (s + j·w)(s − j·w) = 1 for s = sqrt(1 − w²), the logarithm
+// equals −log(s − j·w), and one of the two forms never cancels.
+func stableAcos(w complex128) complex128 {
+	jw := complex(-imag(w), real(w))
+	s := cmplx.Sqrt(1 - w*w) // principal root, real(s) >= 0
+
+	var l complex128
+	if real(jw) >= 0 {
+		l = cmplx.Log(jw + s)
+	} else {
+		l = -cmplx.Log(s - jw)
+	}
+
+	// acos(w) = π/2 − asin(w), asin(w) = −j·l.
+	return complex(math.Pi/2-imag(l), real(l))
+}
+
 // ACDE computes the inverse cd Jacobi elliptic function.
 func ACDE(w complex128, k, tol float64) complex128 {
 	v := Landen(k, tol)
@@ -136,7 +158,7 @@ func ACDE(w complex128, k, tol float64) complex128 {
 		w = w / (1.0 + cmplx.Sqrt(1.0-w*w*complex(v1*v1, 0))) * 2.0 / (1 + complex(v[i], 0))
 	}
 
-	u := 2.0 / math.Pi * cmplx.Acos(w)
+	u := 2.0 / math.Pi * stableAcos(w)
 	K, Kp := EllipKReuse(k, tol, v)
 
 	return complex(SymmetricRemainder(real(u), 4), 0) + complex(0, 1)*complex(SymmetricRemainder(imag(u), 2*(Kp/K)), 0)

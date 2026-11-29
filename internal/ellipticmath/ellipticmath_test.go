@@ -2,6 +2,7 @@ package ellipticmath
 
 import (
 	"math"
+	"math/cmplx"
 	"testing"
 )
 
@@ -248,6 +249,26 @@ func TestSymmetricRemainder(t *testing.T) {
 		got := SymmetricRemainder(tt.x, tt.y)
 		if !almostEqual(got, tt.want, 1e-12) {
 			t.Fatalf("SymmetricRemainder(%v, %v) = %v, want %v", tt.x, tt.y, got, tt.want)
+		}
+	}
+}
+
+// TestACDE_LargeImaginaryRoundTrip guards the inverse cd against the
+// cancellation of a naive complex acos: a high-contrast equalizer evaluates
+// asn(j·w, k) with w up to about 1/k.
+func TestACDE_LargeImaginaryRoundTrip(t *testing.T) {
+	const tol = 2.2e-16
+
+	for _, k := range []float64{1e-9, 3.7e-7, 1e-3, 0.3} {
+		for _, frac := range []float64{1e-6, 1e-3, 0.15, 0.9} {
+			w := complex(0, frac/k)
+
+			// Small w sits next to u = 1, whose rounding bounds the
+			// absolute error; large w must keep its relative accuracy.
+			got := CDE(ACDE(w, k, tol), k, tol)
+			if cmplx.Abs(got-w) > 1e-12*cmplx.Abs(w)+1e-15 {
+				t.Errorf("k=%g w=%v: cd(acd(w)) = %v", k, w, got)
+			}
 		}
 	}
 }
