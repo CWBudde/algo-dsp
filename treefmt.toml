@@ -23,6 +23,9 @@ excludes = [
     "**/*.jpg",
     "**/*.jpeg",
 
+    # Generated reference data (dsp/filter/design/pass/testdata/gen_scipy_refs.py)
+    "dsp/filter/design/pass/testdata/scipy_refs.json",
+
     # Build artifacts
     "bin/**",
     "dist/**",

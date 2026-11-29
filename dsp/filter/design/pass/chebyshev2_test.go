@@ -22,7 +22,7 @@ func TestChebyshev2_StopbandEnvelope(t *testing.T) {
 				for order := 1; order <= 12; order++ {
 					name := fmt.Sprintf("hp=%v/fc=%g/As=%g/N=%d", hp, fc, as, order)
 
-					var sections = mustDesign(Chebyshev2LP(fc, order, as, sr))
+					sections := mustDesign(Chebyshev2LP(fc, order, as, sr))
 					if hp {
 						sections = mustDesign(Chebyshev2HP(fc, order, as, sr))
 					}
@@ -83,7 +83,7 @@ func TestChebyshev2_3dBCutoff(t *testing.T) {
 				for order := 1; order <= 10; order++ {
 					name := fmt.Sprintf("hp=%v/fc=%g/As=%g/N=%d", hp, fc, as, order)
 
-					var sections = mustDesign(Chebyshev2LP3dB(fc, order, as, sr))
+					sections := mustDesign(Chebyshev2LP3dB(fc, order, as, sr))
 					if hp {
 						sections = mustDesign(Chebyshev2HP3dB(fc, order, as, sr))
 					}
