@@ -39,8 +39,15 @@ func Chebyshev2Prototype(s Spec) ([]Section, error) {
 		return nil, ErrInvalidParams
 	}
 
-	m := float64(s.Order)
-	e := math.Sqrt(ratio)
+	return chebyshev2Sections(s.Order, G0, G, Gs, math.Sqrt(ratio), s.WB)
+}
+
+// chebyshev2Sections builds the Type II sections from a precomputed
+// e = sqrt((G² − Gs²)/(Gs² − G0²)), so callers that know e more accurately than
+// the subtraction of nearly equal gains allows (small shelving gains) can
+// supply it directly.
+func chebyshev2Sections(order int, G0, G, Gs, e, wb float64) ([]Section, error) {
+	m := float64(order)
 	g := math.Pow(G, 1.0/m)
 	eu := math.Pow(e+math.Sqrt(1+e*e), 1.0/m)
 	ew := math.Pow(G0*e+Gs*math.Sqrt(1.0+e*e), 1.0/m)
@@ -56,9 +63,9 @@ func Chebyshev2Prototype(s Spec) ([]Section, error) {
 		return nil, ErrInvalidParams
 	}
 
-	tb := s.WB
-	r := s.Order % 2
-	L := (s.Order - r) / 2
+	tb := wb
+	r := order % 2
+	L := (order - r) / 2
 
 	secs := make([]Section, 0, L+1)
 
