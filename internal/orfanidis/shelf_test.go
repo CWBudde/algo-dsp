@@ -173,9 +173,20 @@ func TestShelfEdgeOmega_RejectsRippleBands(t *testing.T) {
 		s      ShelfSpec
 		target float64
 	}{
-		{cheb1, 11.8}, {cheb1, 11.5}, {cheb1, 12}, {cheb1, 0}, {cheb1, -1}, {cheb1, 13},
-		{cheb2, 0.3}, {cheb2, 0.5}, {cheb2, 0}, {cheb2, 12},
-		{ellip, -0.2}, {ellip, -11.97}, {ellip, -11.95}, {ellip, 3},
+		{cheb1, 11.8},
+		{cheb1, 11.5},
+		{cheb1, 12},
+		{cheb1, 0},
+		{cheb1, -1},
+		{cheb1, 13},
+		{cheb2, 0.3},
+		{cheb2, 0.5},
+		{cheb2, 0},
+		{cheb2, 12},
+		{ellip, -0.2},
+		{ellip, -11.97},
+		{ellip, -11.95},
+		{ellip, 3},
 		{cheb1, math.NaN()},
 	} {
 		if _, err := ShelfEdgeOmega(c.s, c.target); !errors.Is(err, ErrInvalidParams) {
