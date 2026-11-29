@@ -13,7 +13,7 @@ func TestButterworthBandLowFrequencyAtHighRate(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			allPolesStable(t, sections)
+			assertStable(t, sections)
 
 			center := cascadeMagnitudeDB(sections, 31.5, 384000)
 			if math.Abs(center-gain) > 1e-5 {
