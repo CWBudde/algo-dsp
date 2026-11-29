@@ -170,3 +170,30 @@ func ExampleGraphicEQ() {
 		chain.MagnitudeDB(500, 48000), chain.MagnitudeDB(707, 48000), chain.MagnitudeDB(1000, 48000))
 	// Output: 500 Hz: 12.00 dB; 707 Hz: 12.00 dB; 1000 Hz: 12.00 dB
 }
+
+// TestGraphicEQFullRangeStep checks the largest step the documented gain range
+// allows: adjacent bands at −48 and +48 dB are 96 dB apart.
+func TestGraphicEQFullRangeStep(t *testing.T) {
+	const rate = 48000.0
+
+	for _, order := range []int{1, 2, 8, 32} {
+		for _, gains := range [][]float64{{-48, 48}, {48, -48}} {
+			// 1 mHz away from DC and Nyquist a first-order 96 dB step has
+			// not fully settled, hence the 1e-4 dB tolerance there.
+			chain := graphicChain(t, rate, []float64{100, 1000}, gains, order)
+
+			if got := chain.MagnitudeDB(1e-3, rate); math.Abs(got-gains[0]) > 1e-4 {
+				t.Errorf("order %d %v: %.9g dB at DC, want %g", order, gains, got, gains[0])
+			}
+
+			if got := chain.MagnitudeDB(rate/2-1e-3, rate); math.Abs(got-gains[1]) > 1e-4 {
+				t.Errorf("order %d %v: %.9g dB at Nyquist, want %g", order, gains, got, gains[1])
+			}
+
+			// The transition passes the dB midpoint at the geometric mean.
+			if got := chain.MagnitudeDB(math.Sqrt(100*1000), rate); math.Abs(got) > 1e-6 {
+				t.Errorf("order %d %v: %.9g dB at the boundary, want 0", order, gains, got)
+			}
+		}
+	}
+}
