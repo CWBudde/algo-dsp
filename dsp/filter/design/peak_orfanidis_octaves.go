@@ -31,57 +31,23 @@ func PeakOrfanidisOctaves(frequency, gain, bandwidth, sampleRate float64) (biqua
 		return biquad.Identity(), nil
 	}
 
-	const piSquared = math.Pi * math.Pi
-
 	// The bandwidth edges sit halfway between unity and the peak in dB.
 	edgeGain := math.Sqrt(gain)
-	gainSquared := gain * gain
-	edgeSquared := edgeGain * edgeGain
-	peakToEdge := math.Abs(gainSquared - edgeSquared)
-	peakToDC := math.Abs(gainSquared - 1)
-	edgeToDC := math.Abs(edgeSquared - 1)
 
 	halfOctaveWidth := bandwidth * (math.Ln2 / 2)
 	angularWidth := 2 * w * math.Sinh(halfOctaveWidth)
-	nyquistDistance := w*w - piSquared
-	nyquistDistanceSquared := nyquistDistance * nyquistDistance
-	correction := edgeToDC * piSquared * angularWidth * angularWidth / peakToEdge
-	nyquistGain := math.Sqrt((nyquistDistanceSquared + gainSquared*correction) /
-		(nyquistDistanceSquared + correction))
-
-	nyquistSquared := nyquistGain * nyquistGain
-	edgeToNyquist := math.Abs(edgeSquared - nyquistSquared)
-	peakToNyquist := math.Abs(gainSquared - nyquistSquared)
+	nyquistGain := analogNyquistGain(1, gain, edgeGain, w, angularWidth)
 
 	// The bilinear transform warps both the center and the octave bandwidth.
+	// Unlike PeakRaw, the warped width is the analog octave width at the
+	// warped center rather than the exact image of a digital edge distance.
+	p := newOrfanidisPeak(1, nyquistGain, gain, edgeGain)
 	tangent := math.Tan(w / 2)
-	centerSquared := math.Sqrt(peakToNyquist/peakToDC) * tangent * tangent
+	centerSquared := p.centerSquared(tangent)
 	warpedWidth := 2 * tangent * math.Sinh(halfOctaveWidth*w/math.Sin(w))
-	c := edgeToNyquist*warpedWidth*warpedWidth -
-		2*centerSquared*(math.Abs(edgeSquared-nyquistGain)-math.Sqrt(edgeToDC*edgeToNyquist))
-	d := 2 * centerSquared * (math.Abs(gainSquared-nyquistGain) - math.Sqrt(peakToDC*peakToNyquist))
 
-	// Negative radicands mean the requested peak gain cannot be met; taking
-	// their magnitude would silently design a section with the wrong gain.
-	poleRadicand := (c + d) / peakToEdge
-	zeroRadicand := (gainSquared*c + edgeSquared*d) / peakToEdge
-
-	if !(poleRadicand >= 0 && zeroRadicand >= 0) || hasInvalidFloat(poleRadicand, zeroRadicand) {
-		return biquad.Identity(), ErrInvalidPeakParams
-	}
-
-	a := math.Sqrt(poleRadicand)
-	b := math.Sqrt(zeroRadicand)
-
-	coefficients, ok := normalizeBiquadOK(
-		nyquistGain+centerSquared+b,
-		-2*(nyquistGain-centerSquared),
-		nyquistGain+centerSquared-b,
-		1+centerSquared+a,
-		-2*(1-centerSquared),
-		1+centerSquared-a,
-	)
-	if !ok || !polesInsideUnitCircle(coefficients) {
+	coefficients, ok := p.section(centerSquared, warpedWidth)
+	if !ok {
 		return biquad.Identity(), ErrInvalidPeakParams
 	}
 

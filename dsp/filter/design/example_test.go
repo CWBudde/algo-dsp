@@ -18,6 +18,46 @@ func ExamplePeakCascade() {
 	// sections=3 order=6
 }
 
+// ExamplePeak_analogMatchedNyquistGain designs a +12 dB peak at 15 kHz. The
+// RBJ peak is pinned to unity gain at Nyquist; the Orfanidis design with the
+// analog prototype's Nyquist gain is not, so its upper skirt is not cramped.
+func ExamplePeak_analogMatchedNyquistGain() {
+	const sr = 48000.0
+
+	rbj := design.Peak(15000, 12, 1, sr)
+	orf := design.Peak(15000, 12, 1, sr, design.WithAnalogMatchedNyquistGain())
+
+	// Round to 0.01 dB; adding +0 turns a rounded -0 into 0.
+	db := func(c biquad.Coefficients, f float64) float64 {
+		return math.Round(c.MagnitudeDB(f, sr)*100)/100 + 0
+	}
+
+	fmt.Printf("RBJ:       DC %.2f dB, 15 kHz %.2f dB, Nyquist %.2f dB\n",
+		db(rbj, 0), db(rbj, 15000), db(rbj, sr/2))
+	fmt.Printf("Orfanidis: DC %.2f dB, 15 kHz %.2f dB, Nyquist %.2f dB\n",
+		db(orf, 0), db(orf, 15000), db(orf, sr/2))
+	// Output:
+	// RBJ:       DC 0.00 dB, 15 kHz 12.00 dB, Nyquist 0.00 dB
+	// Orfanidis: DC 0.00 dB, 15 kHz 12.00 dB, Nyquist 2.49 dB
+}
+
+// ExamplePeak_orfanidisOptions prescribes the Nyquist gain explicitly. A
+// specification that cannot be met returns the pass-through section instead
+// of an RBJ peak that would ignore the options.
+func ExamplePeak_orfanidisOptions() {
+	const sr = 48000.0
+
+	c := design.Peak(1000, 6, 0.707, sr, design.WithNyquistGain(1.2))
+	fmt.Printf("1 kHz %.2f dB, Nyquist gain %.3f\n", c.MagnitudeDB(1000, sr), math.Pow(10, c.MagnitudeDB(sr/2, sr)/20))
+
+	// Nyquist gain above the band-edge level sqrt(2): no upper band edge.
+	bad := design.Peak(1000, 6, 0.707, sr, design.WithNyquistGain(1.5))
+	fmt.Println("undesignable is identity:", bad == biquad.Identity())
+	// Output:
+	// 1 kHz 6.00 dB, Nyquist gain 1.200
+	// undesignable is identity: true
+}
+
 func ExampleButterworthLP() {
 	coeffs := design.ButterworthLP(1000, 4, 48000)
 	chain := biquad.NewChain(coeffs)

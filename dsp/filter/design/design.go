@@ -126,13 +126,17 @@ func Allpass(freq, q, sampleRate float64) biquad.Coefficients {
 
 // Peak designs a peaking-EQ biquad with gain in dB.
 //
-// Without options, it uses the standard RBJ formula. Supplying WithDCGain
-// and/or WithNyquistGain activates the Orfanidis algorithm which supports
-// prescribed gain at DC and Nyquist. If the Orfanidis constraints cannot be
-// met, it silently falls back to the RBJ formula.
+// Without options, it uses the standard RBJ formula, which has unity gain at
+// DC and at Nyquist. Supplying any [PeakOption] selects the Orfanidis design
+// ([PeakRaw]) with prescribed gains at DC, Nyquist and the band edges; use
+// [WithAnalogMatchedNyquistGain] to remove the bilinear cramping of peaks near
+// Nyquist. The plain call stays RBJ so that existing callers keep their
+// coefficients.
 //
 // For undesignable parameters it returns [biquad.Identity]; see the package
-// documentation.
+// documentation. This includes an Orfanidis specification that cannot be met:
+// Peak never substitutes an RBJ peak for it. Use [PeakCascade] with one
+// section to get an explicit error instead.
 func Peak(freq, gainDB, q, sampleRate float64, opts ...PeakOption) biquad.Coefficients {
 	c, _ := peakWithOpts(freq, gainDB, q, sampleRate, opts)
 
