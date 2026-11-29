@@ -510,3 +510,32 @@ func TestPeakCascade_WithoutOptions(t *testing.T) {
 		assertStableSection(t, c)
 	}
 }
+
+// TestPeak_AnalogMatchedFlatGain checks that a gain equal to the reference
+// designs the flat section with the analog-matched Nyquist gain as well; the
+// analog formula is undefined there.
+func TestPeak_AnalogMatchedFlatGain(t *testing.T) {
+	sections, err := PeakCascade(48000, 1000, 1, 0, 1, WithAnalogMatchedNyquistGain())
+	if err != nil {
+		t.Fatalf("0 dB: %v", err)
+	}
+
+	if len(sections) != 1 || sections[0] != biquad.Identity() {
+		t.Errorf("0 dB: got %+v, want one identity section", sections)
+	}
+
+	if c := Peak(1000, 0, 1, 48000, WithAnalogMatchedNyquistGain()); c != biquad.Identity() {
+		t.Errorf("Peak at 0 dB: got %+v, want identity", c)
+	}
+
+	// Flat at a non-unity reference gain.
+	sections, err = PeakCascade(48000, 1000, 1, -6, 1, WithDCGain(math.Pow(10, -6.0/20)), WithAnalogMatchedNyquistGain())
+	if err != nil {
+		t.Fatalf("-6 dB flat: %v", err)
+	}
+
+	want := math.Pow(10, -6.0/20)
+	if c := sections[0]; math.Abs(c.B0-want) > 1e-12 || c.B1 != 0 || c.B2 != 0 || c.A1 != 0 || c.A2 != 0 {
+		t.Errorf("-6 dB flat: got %+v, want constant gain %g", c, want)
+	}
+}

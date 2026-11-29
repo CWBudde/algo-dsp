@@ -273,7 +273,12 @@ func peakOrfanidisFromAudio(freq, gainDB, q, sampleRate float64, cfg peakConfig)
 	case nyquistFixed:
 		G1 = cfg.nyquistGain
 	case nyquistAnalog:
-		G1 = analogNyquistGain(G0, G, GB, w0, dw)
+		// A flat prototype has no band edges, and the formula would divide
+		// zero by zero; its gain is G0 at every frequency.
+		G1 = G0
+		if G != G0 {
+			G1 = analogNyquistGain(G0, G, GB, w0, dw)
+		}
 	default:
 		G1 = 1
 	}
