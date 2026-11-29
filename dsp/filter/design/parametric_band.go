@@ -11,10 +11,13 @@ import (
 )
 
 // ParametricBand designs one peak, lowshelf, highshelf, highpass or lowpass band
-// at an even total digital filter order from 2 to 12. Order two preserves the
-// RBJ designs, including their Q/resonance control. Higher orders use Butterworth
-// responses: Q controls peak bandwidth (freqHz/Q, bounded away from DC/Nyquist)
-// and is unused for passes/shelves. Pass gain is always ignored. Higher-order
+// at an even total digital filter order from 2 to 12 (order/2 biquads). Order
+// two preserves the RBJ designs, including their Q/resonance control. Higher
+// orders use Butterworth responses. For peaks Q keeps its RBJ meaning at every
+// order: the peak is a band.DesignPeak of prototype order order/2 with
+// Width.Q = q at the midpoint level (gainDB/2), so its midpoint width equals
+// the order-two RBJ peak's and order only steepens the skirts. Q is unused for
+// higher-order passes and shelves. Pass gain is always ignored. Higher-order
 // shelves cross at half gain at freqHz, and peak center gain stays gainDB.
 // Sample rate and frequency must be finite, positive and below Nyquist; gain
 // must be finite within ±24 dB and Q within [0.2, 8].
@@ -52,8 +55,10 @@ func ParametricBand(sampleRate, freqHz, gainDB, q float64, kind string, order in
 	case "lowpass":
 		return pass.ButterworthLP(freqHz, order, sampleRate)
 	case "peak":
-		width := min(freqHz/q, 1.8*min(freqHz, sampleRate/2-freqHz))
-		return band.ButterworthPeak(sampleRate, freqHz, width, gainDB, order)
+		return band.DesignPeak(band.PeakSpec{
+			SampleRate: sampleRate, FreqHz: freqHz, GainDB: gainDB,
+			Width: band.Width{Q: q}, Family: band.FamilyButterworth, Order: order / 2,
+		})
 	case "lowshelf":
 		return shelving.ButterworthLowShelf(sampleRate, freqHz, gainDB, order)
 	case "highshelf":
