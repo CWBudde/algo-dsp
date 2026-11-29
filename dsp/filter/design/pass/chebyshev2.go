@@ -1,191 +1,121 @@
 package pass
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/cwbudde/algo-dsp/dsp/filter/biquad"
 )
 
-// Chebyshev2LP designs a lowpass Chebyshev Type II (inverse Chebyshev) cascade.
+// minChebyshev23dBStopbandDB is the smallest stopband attenuation for which a
+// Chebyshev II filter has a −3.01 dB point: 10·log10(2) dB.
+var minChebyshev23dBStopbandDB = 10 * math.Log10(2)
+
+// Chebyshev2LP designs a lowpass Chebyshev Type II (inverse Chebyshev)
+// cascade.
 //
-// The design uses the standard analog prototype (inverted Chebyshev Type I poles
-// with imaginary-axis zeros) followed by bilinear transform. The passband is
-// maximally flat and the stopband exhibits equiripple behavior.
+// freq is the stopband edge: the gain first reaches −stopbandDB dB at freq and
+// stays at or below −stopbandDB dB from freq up to Nyquist, touching it at
+// every stopband ripple maximum. The passband is monotone with 0 dB at DC.
+// Use [Chebyshev2LP3dB] to place the −3.01 dB point at freq instead.
 //
-// The rippleDB parameter controls the stopband attenuation depth: larger values
-// produce deeper stopband notches. It is used identically to Chebyshev Type I's
-// ripple parameter (mu = asinh(rippleDB) / order).
-func Chebyshev2LP(freq float64, order int, rippleDB, sampleRate float64) []biquad.Coefficients {
-	if order <= 0 {
-		return nil
+// stopbandDB is the minimum stopband attenuation in dB (for example 40 or 60)
+// and must be finite and positive. Sections are ordered by ascending Q; for
+// odd orders the last section is first-order. Errors wrap [ErrInvalidParams].
+func Chebyshev2LP(freq float64, order int, stopbandDB, sampleRate float64) ([]biquad.Coefficients, error) {
+	return chebyshev2("Chebyshev2LP", freq, order, stopbandDB, sampleRate, false, false)
+}
+
+// Chebyshev2HP designs a highpass Chebyshev Type II cascade.
+//
+// freq is the stopband edge: the gain stays at or below −stopbandDB dB from DC
+// up to freq and the passband above it is monotone with 0 dB at Nyquist. Use
+// [Chebyshev2HP3dB] to place the −3.01 dB point at freq instead. Everything
+// else is as for [Chebyshev2LP].
+func Chebyshev2HP(freq float64, order int, stopbandDB, sampleRate float64) ([]biquad.Coefficients, error) {
+	return chebyshev2("Chebyshev2HP", freq, order, stopbandDB, sampleRate, true, false)
+}
+
+// Chebyshev2LP3dB designs the same lowpass as [Chebyshev2LP] but with the
+// −3.01 dB point, rather than the stopband edge, at freq. The stopband edge
+// then lies at freq / ω₃ in the pre-warped domain, where
+// ω₃ = 1/cosh(acosh(1/ε_s)/N) and ε_s = 1/sqrt(10^(stopbandDB/10) − 1).
+//
+// stopbandDB must exceed 10·log10(2) ≈ 3.01 dB, otherwise the response never
+// crosses −3.01 dB.
+func Chebyshev2LP3dB(freq float64, order int, stopbandDB, sampleRate float64) ([]biquad.Coefficients, error) {
+	return chebyshev2("Chebyshev2LP3dB", freq, order, stopbandDB, sampleRate, false, true)
+}
+
+// Chebyshev2HP3dB designs the same highpass as [Chebyshev2HP] but with the
+// −3.01 dB point at freq. See [Chebyshev2LP3dB].
+func Chebyshev2HP3dB(freq float64, order int, stopbandDB, sampleRate float64) ([]biquad.Coefficients, error) {
+	return chebyshev2("Chebyshev2HP3dB", freq, order, stopbandDB, sampleRate, true, true)
+}
+
+func chebyshev2(name string, freq float64, order int, stopbandDB, sampleRate float64, highpass, at3dB bool) ([]biquad.Coefficients, error) {
+	if err := validateDesign(freq, order, 1, MaxOrder, sampleRate); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 
-	if !validPassband(freq, sampleRate) {
-		return nil
+	if err := validatePositiveDB("stopband attenuation", stopbandDB); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 
-	wc := math.Tan(math.Pi * freq / sampleRate) // pre-warped analog cutoff
-	mu := cheby2Mu(order, rippleDB)
-	sections := make([]biquad.Coefficients, 0, (order+1)/2)
+	proto := chebyshev2Prototype(order, stopbandDB)
 
-	for i := 0; i < order/2; i++ {
-		phi := math.Pi * float64(2*i+1) / float64(2*order)
+	if at3dB {
+		if !(stopbandDB > minChebyshev23dBStopbandDB) {
+			return nil, fmt.Errorf("%s: %w: stopband attenuation %v dB must exceed %.4f dB for a -3 dB cutoff",
+				name, ErrInvalidParams, stopbandDB, minChebyshev23dBStopbandDB)
+		}
 
-		// Chebyshev Type I analog prototype pole components
-		sigma1 := math.Sinh(mu) * math.Sin(phi)
-		omega1 := math.Cosh(mu) * math.Cos(phi)
+		proto = proto.scale(1 / chebyshev2Omega3dB(order, stopbandDB))
+	}
 
-		// Type II: invert poles (reciprocal of Type I poles)
-		poleMagSq := sigma1*sigma1 + omega1*omega1
-		sigmaP := sigma1 / poleMagSq
-		omegaP := omega1 / poleMagSq
+	sections, err := proto.digital(prewarp(freq, sampleRate), highpass)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
 
-		// Type II zero on imaginary axis
-		omegaZ := 1.0 / math.Cos(phi)
+	return sections, nil
+}
 
-		// Scale by pre-warped cutoff
-		wpr := wc * sigmaP
-		wz := wc * omegaZ
-		wp2 := wpr*wpr + (wc*omegaP)*(wc*omegaP)
+// chebyshev2Omega3dB returns the −3.01 dB frequency ω₃ of the normalised
+// Chebyshev II prototype whose stopband edge is ω = 1.
+func chebyshev2Omega3dB(order int, stopbandDB float64) float64 {
+	invEps := math.Sqrt(dbToMinusOne(stopbandDB))
+	return 1 / math.Cosh(math.Acosh(invEps)/float64(order))
+}
 
-		// Bilinear transform: s -> (z-1)/(z+1)
-		// Numerator from analog (s² + wz²)
-		wz2 := wz * wz
-		bn0 := 1 + wz2
-		bn1 := -2 + 2*wz2
-		bn2 := 1 + wz2
+// chebyshev2Prototype returns the normalised Chebyshev II lowpass prototype
+// with its stopband edge at ω = 1:
+//
+//	ε_s = 1/sqrt(10^(As/10) − 1)
+//	μ   = asinh(1/ε_s) / N
+//	q_k = −sinh μ · sin φ_k + j · cosh μ · cos φ_k,  φ_k = (2k+1)π / (2N)
+//	p_k = 1/q̄_k,  zeros ±j / cos φ_k
+//
+// with the real pole −1/sinh μ for odd N. The DC gain is 1 for every order.
+func chebyshev2Prototype(order int, stopbandDB float64) prototype {
+	invEps := math.Sqrt(dbToMinusOne(stopbandDB))
+	mu := math.Asinh(invEps) / float64(order)
+	sh, ch := math.Sinh(mu), math.Cosh(mu)
 
-		// Denominator from analog (s² + 2·wpr·s + wp2)
-		ad0 := 1 + 2*wpr + wp2
-		ad1 := -2 + 2*wp2
-		ad2 := 1 - 2*wpr + wp2
+	poles := make([]complex128, 0, (order+1)/2)
+	zeros := make([]float64, 0, order/2)
 
-		// Normalize denominator leading coefficient to 1
-		b0 := bn0 / ad0
-		b1 := bn1 / ad0
-		b2 := bn2 / ad0
-		a1 := ad1 / ad0
-		a2 := ad2 / ad0
-
-		// Normalize for unity DC gain (z=1)
-		dcGain := (b0 + b1 + b2) / (1 + a1 + a2)
-		b0 /= dcGain
-		b1 /= dcGain
-		b2 /= dcGain
-
-		sections = append(sections, biquad.Coefficients{
-			B0: b0, B1: b1, B2: b2,
-			A1: a1, A2: a2,
-		})
+	for k := range order / 2 {
+		phi := math.Pi * float64(2*k+1) / (2 * float64(order))
+		q := complex(-sh*math.Sin(phi), ch*math.Cos(phi))
+		mag2 := real(q)*real(q) + imag(q)*imag(q)
+		poles = append(poles, q/complex(mag2, 0))
+		zeros = append(zeros, 1/math.Cos(phi))
 	}
 
 	if order%2 != 0 {
-		sections = append(sections, cheby2FirstOrderLP(wc, mu))
+		poles = append(poles, complex(-1/sh, 0))
 	}
 
-	return sections
-}
-
-// Chebyshev2HP designs a highpass Chebyshev Type II (inverse Chebyshev) cascade.
-//
-// The design applies an LP-to-HP frequency transformation to the analog prototype
-// before the bilinear transform. The passband (above freq) is maximally flat and
-// the stopband (below freq) exhibits equiripple behavior.
-func Chebyshev2HP(freq float64, order int, rippleDB, sampleRate float64) []biquad.Coefficients {
-	if order <= 0 {
-		return nil
-	}
-
-	if !validPassband(freq, sampleRate) {
-		return nil
-	}
-
-	wc := math.Tan(math.Pi * freq / sampleRate)
-	mu := cheby2Mu(order, rippleDB)
-	sections := make([]biquad.Coefficients, 0, (order+1)/2)
-
-	for i := 0; i < order/2; i++ {
-		phi := math.Pi * float64(2*i+1) / float64(2*order)
-
-		// Type I prototype components
-		sigma1 := math.Sinh(mu) * math.Sin(phi)
-		omega1 := math.Cosh(mu) * math.Cos(phi)
-
-		// HP transform: poles become wc·(sigma1, omega1), zeros become wc·cos(phi)
-		hpSigma := wc * sigma1
-		hpOmega := wc * omega1
-		hpWz := wc * math.Cos(phi)
-
-		// Bilinear transform
-		hp2 := hpSigma*hpSigma + hpOmega*hpOmega
-		wz2 := hpWz * hpWz
-
-		bn0 := 1 + wz2
-		bn1 := -2 + 2*wz2
-		bn2 := 1 + wz2
-
-		ad0 := 1 + 2*hpSigma + hp2
-		ad1 := -2 + 2*hp2
-		ad2 := 1 - 2*hpSigma + hp2
-
-		b0 := bn0 / ad0
-		b1 := bn1 / ad0
-		b2 := bn2 / ad0
-		a1 := ad1 / ad0
-		a2 := ad2 / ad0
-
-		// Normalize for unity gain at Nyquist (z=-1)
-		nyqGain := (b0 - b1 + b2) / (1 - a1 + a2)
-		b0 /= nyqGain
-		b1 /= nyqGain
-		b2 /= nyqGain
-
-		sections = append(sections, biquad.Coefficients{
-			B0: b0, B1: b1, B2: b2,
-			A1: a1, A2: a2,
-		})
-	}
-
-	if order%2 != 0 {
-		sections = append(sections, cheby2FirstOrderHP(wc, mu))
-	}
-
-	return sections
-}
-
-// cheby2Mu computes the prototype parameter mu = asinh(ripple) / order.
-func cheby2Mu(order int, ripple float64) float64 {
-	if ripple <= 0 {
-		ripple = 1
-	}
-
-	return math.Asinh(ripple) / float64(order)
-}
-
-// cheby2FirstOrderLP returns a first-order lowpass section for odd-order Type II.
-func cheby2FirstOrderLP(wc, mu float64) biquad.Coefficients {
-	sp := wc / math.Sinh(mu) // real pole magnitude
-	g := sp / (1 + sp)
-
-	return biquad.Coefficients{
-		B0: g,
-		B1: g,
-		B2: 0,
-		A1: (sp - 1) / (1 + sp),
-		A2: 0,
-	}
-}
-
-// cheby2FirstOrderHP returns a first-order highpass section for odd-order Type II.
-func cheby2FirstOrderHP(wc, mu float64) biquad.Coefficients {
-	sp := wc * math.Sinh(mu) // HP-transformed real pole
-	g := 1.0 / (1 + sp)
-
-	return biquad.Coefficients{
-		B0: g,
-		B1: -g,
-		B2: 0,
-		A1: (sp - 1) / (1 + sp),
-		A2: 0,
-	}
+	return prototype{sections: pairZeros(poles, zeros), gain: 1}
 }

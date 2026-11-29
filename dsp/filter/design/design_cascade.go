@@ -5,99 +5,94 @@ import (
 	"github.com/cwbudde/algo-dsp/dsp/filter/design/pass"
 )
 
-// High-order pass filter wrappers that delegate to the pass package.
-// These provide a stable, high-level API in the design package.
+// High-order pass filter wrappers that delegate to the pass package, which
+// documents the conventions they share: what freq means per family, the
+// section order (ascending Q, first-order section last) and the errors, all
+// wrapping [pass.ErrInvalidParams].
 //
 // Future work: Add Orfanidis-based variants that respect DC and Nyquist gain constraints.
 // TODO: Implement OrfanidisLP/HP variants similar to the Peak filter's Orfanidis option.
 
-// ButterworthLP designs a lowpass Butterworth cascade using the RBJ cookbook approach.
-//
-// For odd orders, the final section is first-order (B2=A2=0).
+// ButterworthLP designs a lowpass Butterworth cascade with its −3.01 dB point
+// at freq. See [pass.ButterworthLP].
 //
 // Future: Add optional Orfanidis-based variant that respects Nyquist gain constraint.
-func ButterworthLP(freq float64, order int, sampleRate float64) []biquad.Coefficients {
+func ButterworthLP(freq float64, order int, sampleRate float64) ([]biquad.Coefficients, error) {
 	return pass.ButterworthLP(freq, order, sampleRate)
 }
 
-// ButterworthHP designs a highpass Butterworth cascade using the RBJ cookbook approach.
-//
-// For odd orders, the final section is first-order (B2=A2=0).
+// ButterworthHP designs a highpass Butterworth cascade with its −3.01 dB
+// point at freq. See [pass.ButterworthHP].
 //
 // Future: Add optional Orfanidis-based variant that respects DC gain constraint.
-func ButterworthHP(freq float64, order int, sampleRate float64) []biquad.Coefficients {
+func ButterworthHP(freq float64, order int, sampleRate float64) ([]biquad.Coefficients, error) {
 	return pass.ButterworthHP(freq, order, sampleRate)
 }
 
-// Chebyshev1LP designs a lowpass Chebyshev Type I cascade.
-//
-// The coefficient formulas are ported from mfw legacy MFFilter.pas
-// TMFDSPChebyshev1LP.CalculateCoefficients.
-//
-// Future: Add optional Orfanidis-based variant that respects Nyquist gain constraint.
-func Chebyshev1LP(freq float64, order int, rippleDB, sampleRate float64) []biquad.Coefficients {
+// Chebyshev1LP designs a lowpass Chebyshev Type I cascade. freq is the
+// passband ripple edge and rippleDB the passband ripple in dB. See
+// [pass.Chebyshev1LP].
+func Chebyshev1LP(freq float64, order int, rippleDB, sampleRate float64) ([]biquad.Coefficients, error) {
 	return pass.Chebyshev1LP(freq, order, rippleDB, sampleRate)
 }
 
-// Chebyshev1HP designs a highpass Chebyshev Type I cascade.
-//
-// The coefficient formulas are ported from mfw legacy MFFilter.pas
-// TMFDSPChebyshev1HP.CalculateCoefficients.
-//
-// Future: Add optional Orfanidis-based variant that respects DC gain constraint.
-func Chebyshev1HP(freq float64, order int, rippleDB, sampleRate float64) []biquad.Coefficients {
+// Chebyshev1HP designs a highpass Chebyshev Type I cascade. freq is the
+// passband ripple edge and rippleDB the passband ripple in dB. See
+// [pass.Chebyshev1HP].
+func Chebyshev1HP(freq float64, order int, rippleDB, sampleRate float64) ([]biquad.Coefficients, error) {
 	return pass.Chebyshev1HP(freq, order, rippleDB, sampleRate)
 }
 
-// BesselLP designs a lowpass Bessel (Thomson) cascade.
-// The Bessel filter has maximally flat group delay in the passband.
-// Supported orders: 1 to 10. Returns nil for unsupported or invalid parameters.
-//
-// For odd orders, the final section is first-order (B2=A2=0).
-func BesselLP(freq float64, order int, sampleRate float64) []biquad.Coefficients {
+// BesselLP designs a lowpass Bessel (Thomson) cascade with its −3.01 dB point
+// at freq. The analog prototype's maximally flat group delay is only
+// approximated after the bilinear transform. See [pass.BesselLP].
+func BesselLP(freq float64, order int, sampleRate float64) ([]biquad.Coefficients, error) {
 	return pass.BesselLP(freq, order, sampleRate)
 }
 
-// BesselHP designs a highpass Bessel (Thomson) cascade.
-// The Bessel filter has maximally flat group delay in the passband.
-// Supported orders: 1 to 10. Returns nil for unsupported or invalid parameters.
-//
-// For odd orders, the final section is first-order (B2=A2=0).
-func BesselHP(freq float64, order int, sampleRate float64) []biquad.Coefficients {
+// BesselHP designs a highpass Bessel cascade with its −3.01 dB point at freq.
+// It does not have a flat group delay. See [pass.BesselHP].
+func BesselHP(freq float64, order int, sampleRate float64) ([]biquad.Coefficients, error) {
 	return pass.BesselHP(freq, order, sampleRate)
 }
 
-// Chebyshev2LP designs a lowpass Chebyshev Type II (inverse Chebyshev) cascade.
-//
-// Uses an analog prototype with inverted Chebyshev Type I poles and
-// imaginary-axis zeros, followed by bilinear transform. The passband is
-// maximally flat and the stopband exhibits equiripple behavior.
-func Chebyshev2LP(freq float64, order int, rippleDB, sampleRate float64) []biquad.Coefficients {
-	return pass.Chebyshev2LP(freq, order, rippleDB, sampleRate)
+// Chebyshev2LP designs a lowpass Chebyshev Type II (inverse Chebyshev)
+// cascade. freq is the stopband edge and stopbandDB the minimum stopband
+// attenuation in dB. See [pass.Chebyshev2LP].
+func Chebyshev2LP(freq float64, order int, stopbandDB, sampleRate float64) ([]biquad.Coefficients, error) {
+	return pass.Chebyshev2LP(freq, order, stopbandDB, sampleRate)
 }
 
-// Chebyshev2HP designs a highpass Chebyshev Type II (inverse Chebyshev) cascade.
-//
-// Applies an LP-to-HP frequency transformation to the analog prototype
-// before bilinear transform. The passband is maximally flat and the
-// stopband exhibits equiripple behavior.
-func Chebyshev2HP(freq float64, order int, rippleDB, sampleRate float64) []biquad.Coefficients {
-	return pass.Chebyshev2HP(freq, order, rippleDB, sampleRate)
+// Chebyshev2HP designs a highpass Chebyshev Type II cascade. freq is the
+// stopband edge and stopbandDB the minimum stopband attenuation in dB. See
+// [pass.Chebyshev2HP].
+func Chebyshev2HP(freq float64, order int, stopbandDB, sampleRate float64) ([]biquad.Coefficients, error) {
+	return pass.Chebyshev2HP(freq, order, stopbandDB, sampleRate)
 }
 
-// EllipticLP designs a lowpass elliptic (Cauer) cascade.
-//
-// rippleDB controls passband ripple in dB, and stopbandDB controls minimum
-// stopband attenuation in dB.
-func EllipticLP(freq float64, order int, rippleDB, stopbandDB, sampleRate float64) []biquad.Coefficients {
+// Chebyshev2LP3dB designs a lowpass Chebyshev Type II cascade with its
+// −3.01 dB point at freq. See [pass.Chebyshev2LP3dB].
+func Chebyshev2LP3dB(freq float64, order int, stopbandDB, sampleRate float64) ([]biquad.Coefficients, error) {
+	return pass.Chebyshev2LP3dB(freq, order, stopbandDB, sampleRate)
+}
+
+// Chebyshev2HP3dB designs a highpass Chebyshev Type II cascade with its
+// −3.01 dB point at freq. See [pass.Chebyshev2HP3dB].
+func Chebyshev2HP3dB(freq float64, order int, stopbandDB, sampleRate float64) ([]biquad.Coefficients, error) {
+	return pass.Chebyshev2HP3dB(freq, order, stopbandDB, sampleRate)
+}
+
+// EllipticLP designs a lowpass elliptic (Cauer) cascade. freq is the passband
+// ripple edge; rippleDB is the passband ripple and stopbandDB the minimum
+// stopband attenuation, both in dB. See [pass.EllipticLP].
+func EllipticLP(freq float64, order int, rippleDB, stopbandDB, sampleRate float64) ([]biquad.Coefficients, error) {
 	return pass.EllipticLP(freq, order, rippleDB, stopbandDB, sampleRate)
 }
 
-// EllipticHP designs a highpass elliptic (Cauer) cascade.
-//
-// rippleDB controls passband ripple in dB, and stopbandDB controls minimum
-// stopband attenuation in dB.
-func EllipticHP(freq float64, order int, rippleDB, stopbandDB, sampleRate float64) []biquad.Coefficients {
+// EllipticHP designs a highpass elliptic (Cauer) cascade. freq is the
+// passband ripple edge; rippleDB is the passband ripple and stopbandDB the
+// minimum stopband attenuation, both in dB. See [pass.EllipticHP].
+func EllipticHP(freq float64, order int, rippleDB, stopbandDB, sampleRate float64) ([]biquad.Coefficients, error) {
 	return pass.EllipticHP(freq, order, rippleDB, stopbandDB, sampleRate)
 }
 
@@ -107,14 +102,15 @@ func EllipticHP(freq float64, order int, rippleDB, stopbandDB, sampleRate float6
 // order N. For odd order 2N+1, it uses adjacent Butterworth orders N and N+1.
 // In both cases the magnitude at the crossover frequency is -6.02 dB.
 //
-// The order must be an integer >= 2. Returns nil for invalid parameters.
+// The order must lie in [2, [pass.MaxOrder]]; errors wrap
+// [pass.ErrInvalidParams].
 //
 // For orders divisible by 4 (LR4, LR8, …), summing the LP and HP outputs
 // directly yields an allpass response. For orders ≡ 2 mod 4 (LR2, LR6, …),
 // the HP output must be inverted; use [LinkwitzRileyHPInverted] or the
 // crossover package which handles polarity automatically. Odd orders do not
 // provide exact allpass summation with a polarity flip alone.
-func LinkwitzRileyLP(freq float64, order int, sampleRate float64) []biquad.Coefficients {
+func LinkwitzRileyLP(freq float64, order int, sampleRate float64) ([]biquad.Coefficients, error) {
 	return pass.LinkwitzRileyLP(freq, order, sampleRate)
 }
 
@@ -124,13 +120,14 @@ func LinkwitzRileyLP(freq float64, order int, sampleRate float64) []biquad.Coeff
 // order N. For odd order 2N+1, it uses adjacent Butterworth orders N and N+1.
 // In both cases the magnitude at the crossover frequency is -6.02 dB.
 //
-// The order must be an integer >= 2. Returns nil for invalid parameters.
+// The order must lie in [2, [pass.MaxOrder]]; errors wrap
+// [pass.ErrInvalidParams].
 //
 // For orders divisible by 4, this output is in-phase with [LinkwitzRileyLP]
 // and their sum is allpass. For orders ≡ 2 mod 4, the highpass is 180° out
 // of phase; use [LinkwitzRileyHPInverted] for allpass summation. Odd orders
 // do not provide exact allpass summation with a polarity flip alone.
-func LinkwitzRileyHP(freq float64, order int, sampleRate float64) []biquad.Coefficients {
+func LinkwitzRileyHP(freq float64, order int, sampleRate float64) ([]biquad.Coefficients, error) {
 	return pass.LinkwitzRileyHP(freq, order, sampleRate)
 }
 
@@ -145,7 +142,7 @@ func LinkwitzRileyHP(freq float64, order int, sampleRate float64) []biquad.Coeff
 // already sums to allpass with LP), but this function still applies it. For
 // odd orders, this applies a polarity inversion but does not guarantee exact
 // allpass summation with [LinkwitzRileyLP].
-func LinkwitzRileyHPInverted(freq float64, order int, sampleRate float64) []biquad.Coefficients {
+func LinkwitzRileyHPInverted(freq float64, order int, sampleRate float64) ([]biquad.Coefficients, error) {
 	return pass.LinkwitzRileyHPInverted(freq, order, sampleRate)
 }
 

@@ -1,21 +1,22 @@
 package pass
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/cwbudde/algo-dsp/dsp/filter/biquad"
 )
 
-// ButterworthLP designs a lowpass Butterworth cascade.
+// ButterworthLP designs a lowpass Butterworth cascade with its -3.01 dB point
+// at freq.
 //
-// For odd orders, the final section is first-order (B2=A2=0).
-//
-// It returns nil for order <= 0. For an order it can honour but parameters it
-// cannot design for, every section is [biquad.Identity], so the cascade is
-// transparent rather than silent.
-func ButterworthLP(freq float64, order int, sampleRate float64) []biquad.Coefficients {
-	if order <= 0 {
-		return nil
+// Sections are ordered by ascending Q; for odd orders the last section is
+// first-order (B2 = A2 = 0). It returns an error wrapping [ErrInvalidParams]
+// for an order outside [1, [MaxOrder]], a non-finite or non-positive sample
+// rate, or a frequency outside (0, Nyquist).
+func ButterworthLP(freq float64, order int, sampleRate float64) ([]biquad.Coefficients, error) {
+	if err := validateDesign(freq, order, 1, MaxOrder, sampleRate); err != nil {
+		return nil, fmt.Errorf("ButterworthLP: %w", err)
 	}
 
 	sections := make([]biquad.Coefficients, 0, (order+1)/2)
@@ -30,19 +31,21 @@ func ButterworthLP(freq float64, order int, sampleRate float64) []biquad.Coeffic
 		sections = append(sections, butterworthFirstOrderLP(freq, sampleRate))
 	}
 
-	return sections
+	if err := checkDesign(sections); err != nil {
+		return nil, fmt.Errorf("ButterworthLP: %w", err)
+	}
+
+	return sections, nil
 }
 
-// ButterworthHP designs a highpass Butterworth cascade.
+// ButterworthHP designs a highpass Butterworth cascade with its -3.01 dB
+// point at freq.
 //
-// For odd orders, the final section is first-order (B2=A2=0).
-//
-// It returns nil for order <= 0. For an order it can honour but parameters it
-// cannot design for, every section is [biquad.Identity], so the cascade is
-// transparent rather than silent.
-func ButterworthHP(freq float64, order int, sampleRate float64) []biquad.Coefficients {
-	if order <= 0 {
-		return nil
+// Sections are ordered by ascending Q; for odd orders the last section is
+// first-order (B2 = A2 = 0). Errors are as for [ButterworthLP].
+func ButterworthHP(freq float64, order int, sampleRate float64) ([]biquad.Coefficients, error) {
+	if err := validateDesign(freq, order, 1, MaxOrder, sampleRate); err != nil {
+		return nil, fmt.Errorf("ButterworthHP: %w", err)
 	}
 
 	sections := make([]biquad.Coefficients, 0, (order+1)/2)
@@ -57,7 +60,11 @@ func ButterworthHP(freq float64, order int, sampleRate float64) []biquad.Coeffic
 		sections = append(sections, butterworthFirstOrderHP(freq, sampleRate))
 	}
 
-	return sections
+	if err := checkDesign(sections); err != nil {
+		return nil, fmt.Errorf("ButterworthHP: %w", err)
+	}
+
+	return sections, nil
 }
 
 // LowpassRBJ designs a lowpass biquad using the RBJ cookbook formula.

@@ -1,6 +1,7 @@
 package spatial
 
 import (
+	"errors"
 	"fmt"
 	"math"
 
@@ -293,12 +294,12 @@ func (w *StereoWidener) rebuildBassMonoFilters() error {
 			w.sampleRate*0.5, freq)
 	}
 
-	lpCoeffs := design.ButterworthLP(freq, bassMonoFilterOrder, w.sampleRate)
+	lpCoeffs, lpErr := design.ButterworthLP(freq, bassMonoFilterOrder, w.sampleRate)
 
-	hpCoeffs := design.ButterworthHP(freq, bassMonoFilterOrder, w.sampleRate)
-	if len(lpCoeffs) == 0 || len(hpCoeffs) == 0 {
-		return fmt.Errorf("stereo widener bass mono filter design failed for freq=%g sr=%g",
-			freq, w.sampleRate)
+	hpCoeffs, hpErr := design.ButterworthHP(freq, bassMonoFilterOrder, w.sampleRate)
+	if err := errors.Join(lpErr, hpErr); err != nil {
+		return fmt.Errorf("stereo widener bass mono filter design failed for freq=%g sr=%g: %w",
+			freq, w.sampleRate, err)
 	}
 
 	w.bassLPL = biquad.NewChain(lpCoeffs)

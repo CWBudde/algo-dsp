@@ -17,11 +17,15 @@ func TestButterworthCutResponse(t *testing.T) {
 				var filter ButterworthCut
 				filter.Configure(hz, rate, order, highpass)
 
+				// Order 0 passes the input; an empty reference cascade does too.
 				var reference []biquad.Coefficients
-				if highpass {
-					reference = ButterworthHP(hz, order, rate)
-				} else {
-					reference = ButterworthLP(hz, order, rate)
+
+				switch {
+				case order == 0:
+				case highpass:
+					reference = mustDesign(ButterworthHP(hz, order, rate))
+				default:
+					reference = mustDesign(ButterworthLP(hz, order, rate))
 				}
 
 				chain := make([]*biquad.Section, len(reference))

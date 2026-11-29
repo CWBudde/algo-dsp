@@ -144,9 +144,9 @@ func buildEQChain(family, kind string, order int, freq, gainDB, q, sampleRate fl
 	case eqFamilyButterworth:
 		switch kind {
 		case eqKindHighpass:
-			return chainFromCoeffs(design.ButterworthHP(freq, order, sampleRate), linGain)
+			return chainFromCoeffs(passCoeffs(design.ButterworthHP(freq, order, sampleRate)), linGain)
 		case eqKindLowpass:
-			return chainFromCoeffs(design.ButterworthLP(freq, order, sampleRate), linGain)
+			return chainFromCoeffs(passCoeffs(design.ButterworthLP(freq, order, sampleRate)), linGain)
 		case eqKindPeak:
 			bw := peakBandwidthHz(kind, family, freq, sampleRate, q)
 
@@ -168,9 +168,9 @@ func buildEQChain(family, kind string, order int, freq, gainDB, q, sampleRate fl
 	case eqFamilyChebyshev1:
 		switch kind {
 		case eqKindHighpass:
-			return chainFromCoeffs(design.Chebyshev1HP(freq, order, ripple, sampleRate), linGain)
+			return chainFromCoeffs(passCoeffs(design.Chebyshev1HP(freq, order, legacyCheby1RippleDB(ripple), sampleRate)), linGain)
 		case eqKindLowpass:
-			return chainFromCoeffs(design.Chebyshev1LP(freq, order, ripple, sampleRate), linGain)
+			return chainFromCoeffs(passCoeffs(design.Chebyshev1LP(freq, order, legacyCheby1RippleDB(ripple), sampleRate)), linGain)
 		case eqKindPeak:
 			bw := peakBandwidthHz(kind, family, freq, sampleRate, q)
 
@@ -192,9 +192,9 @@ func buildEQChain(family, kind string, order int, freq, gainDB, q, sampleRate fl
 	case eqFamilyChebyshev2:
 		switch kind {
 		case eqKindHighpass:
-			return chainFromCoeffs(design.Chebyshev2HP(freq, order, ripple, sampleRate), linGain)
+			return chainFromCoeffs(passCoeffs(design.Chebyshev2HP(freq, order, legacyCheby2StopbandDB(ripple), sampleRate)), linGain)
 		case eqKindLowpass:
-			return chainFromCoeffs(design.Chebyshev2LP(freq, order, ripple, sampleRate), linGain)
+			return chainFromCoeffs(passCoeffs(design.Chebyshev2LP(freq, order, legacyCheby2StopbandDB(ripple), sampleRate)), linGain)
 		case eqKindPeak:
 			bw := peakBandwidthHz(kind, family, freq, sampleRate, q)
 
@@ -220,16 +220,16 @@ func buildEQChain(family, kind string, order int, freq, gainDB, q, sampleRate fl
 	case eqFamilyBessel:
 		switch kind {
 		case eqKindHighpass:
-			return chainFromCoeffs(design.BesselHP(freq, order, sampleRate), linGain)
+			return chainFromCoeffs(passCoeffs(design.BesselHP(freq, order, sampleRate)), linGain)
 		case eqKindLowpass:
-			return chainFromCoeffs(design.BesselLP(freq, order, sampleRate), linGain)
+			return chainFromCoeffs(passCoeffs(design.BesselLP(freq, order, sampleRate)), linGain)
 		}
 	case eqFamilyElliptic:
 		switch kind {
 		case eqKindHighpass:
-			return chainFromCoeffs(design.EllipticHP(freq, order, ripple, eqEllipticStopbandDB, sampleRate), linGain)
+			return chainFromCoeffs(passCoeffs(design.EllipticHP(freq, order, ripple, eqEllipticStopbandDB, sampleRate)), linGain)
 		case eqKindLowpass:
-			return chainFromCoeffs(design.EllipticLP(freq, order, ripple, eqEllipticStopbandDB, sampleRate), linGain)
+			return chainFromCoeffs(passCoeffs(design.EllipticLP(freq, order, ripple, eqEllipticStopbandDB, sampleRate)), linGain)
 		case eqKindPeak:
 			bw := peakBandwidthHz(kind, family, freq, sampleRate, q)
 
