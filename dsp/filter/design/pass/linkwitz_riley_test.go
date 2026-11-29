@@ -1,6 +1,7 @@
 package pass
 
 import (
+	"errors"
 	"math"
 	"testing"
 
@@ -22,7 +23,7 @@ func TestLinkwitzRileyLP_Basic(t *testing.T) {
 		{12, 6}, // LR12: two 6th-order Butterworth filters
 	}
 	for _, tt := range tests {
-		sections := LinkwitzRileyLP(1000, tt.order, sampleRate)
+		sections := mustDesign(LinkwitzRileyLP(1000, tt.order, sampleRate))
 		if len(sections) != tt.sections {
 			t.Errorf("LR%d LP: expected %d sections, got %d", tt.order, tt.sections, len(sections))
 			continue
@@ -55,7 +56,7 @@ func TestLinkwitzRileyHP_Basic(t *testing.T) {
 		{12, 6},
 	}
 	for _, tt := range tests {
-		sections := LinkwitzRileyHP(1000, tt.order, sampleRate)
+		sections := mustDesign(LinkwitzRileyHP(1000, tt.order, sampleRate))
 		if len(sections) != tt.sections {
 			t.Errorf("LR%d HP: expected %d sections, got %d", tt.order, tt.sections, len(sections))
 			continue
@@ -76,8 +77,8 @@ func TestLinkwitzRileyLP_InvalidOrder(t *testing.T) {
 
 	invalid := []int{0, -1, 1}
 	for _, order := range invalid {
-		if got := LinkwitzRileyLP(1000, order, sampleRate); got != nil {
-			t.Errorf("LR LP order %d: expected nil, got %d sections", order, len(got))
+		if got, err := LinkwitzRileyLP(1000, order, sampleRate); got != nil || !errors.Is(err, ErrInvalidParams) {
+			t.Errorf("LR LP order %d: expected ErrInvalidParams, got %d sections, err %v", order, len(got), err)
 		}
 	}
 }
@@ -87,8 +88,8 @@ func TestLinkwitzRileyHP_InvalidOrder(t *testing.T) {
 
 	invalid := []int{0, -1, 1}
 	for _, order := range invalid {
-		if got := LinkwitzRileyHP(1000, order, sampleRate); got != nil {
-			t.Errorf("LR HP order %d: expected nil, got %d sections", order, len(got))
+		if got, err := LinkwitzRileyHP(1000, order, sampleRate); got != nil || !errors.Is(err, ErrInvalidParams) {
+			t.Errorf("LR HP order %d: expected ErrInvalidParams, got %d sections, err %v", order, len(got), err)
 		}
 	}
 }
@@ -98,8 +99,8 @@ func TestLinkwitzRileyLP_InvalidFrequency(t *testing.T) {
 
 	invalid := []float64{0, -100, sampleRate / 2, sampleRate}
 	for _, freq := range invalid {
-		if got := LinkwitzRileyLP(freq, 4, sampleRate); got != nil {
-			t.Errorf("LR LP freq %v: expected nil, got %d sections", freq, len(got))
+		if got, err := LinkwitzRileyLP(freq, 4, sampleRate); got != nil || !errors.Is(err, ErrInvalidParams) {
+			t.Errorf("LR LP freq %v: expected ErrInvalidParams, got %d sections, err %v", freq, len(got), err)
 		}
 	}
 }
@@ -109,8 +110,8 @@ func TestLinkwitzRileyHP_InvalidFrequency(t *testing.T) {
 
 	invalid := []float64{0, -100, sampleRate / 2, sampleRate}
 	for _, freq := range invalid {
-		if got := LinkwitzRileyHP(freq, 4, sampleRate); got != nil {
-			t.Errorf("LR HP freq %v: expected nil, got %d sections", freq, len(got))
+		if got, err := LinkwitzRileyHP(freq, 4, sampleRate); got != nil || !errors.Is(err, ErrInvalidParams) {
+			t.Errorf("LR HP freq %v: expected ErrInvalidParams, got %d sections, err %v", freq, len(got), err)
 		}
 	}
 }
@@ -118,8 +119,8 @@ func TestLinkwitzRileyHP_InvalidFrequency(t *testing.T) {
 func TestLinkwitzRileyLP_InvalidSampleRate(t *testing.T) {
 	invalid := []float64{0, -48000}
 	for _, sr := range invalid {
-		if got := LinkwitzRileyLP(1000, 4, sr); got != nil {
-			t.Errorf("LR LP sr %v: expected nil, got %d sections", sr, len(got))
+		if got, err := LinkwitzRileyLP(1000, 4, sr); got != nil || !errors.Is(err, ErrInvalidParams) {
+			t.Errorf("LR LP sr %v: expected ErrInvalidParams, got %d sections, err %v", sr, len(got), err)
 		}
 	}
 }
@@ -133,8 +134,8 @@ func TestLinkwitzRiley_CrossoverMagnitude(t *testing.T) {
 
 	orders := []int{2, 3, 4, 5, 8, 12, 16}
 	for _, order := range orders {
-		lpSections := LinkwitzRileyLP(cutoffFrequency, order, sampleRate)
-		hpSections := LinkwitzRileyHP(cutoffFrequency, order, sampleRate)
+		lpSections := mustDesign(LinkwitzRileyLP(cutoffFrequency, order, sampleRate))
+		hpSections := mustDesign(LinkwitzRileyHP(cutoffFrequency, order, sampleRate))
 
 		lpMag := cascadeMagDB(lpSections, cutoffFrequency, sampleRate)
 		hpMag := cascadeMagDB(hpSections, cutoffFrequency, sampleRate)
@@ -158,13 +159,13 @@ func TestLinkwitzRiley_AllpassSum(t *testing.T) {
 
 	orders := []int{2, 4, 6, 8, 12}
 	for _, order := range orders {
-		lpSections := LinkwitzRileyLP(cutoffFrequency, order, sampleRate)
+		lpSections := mustDesign(LinkwitzRileyLP(cutoffFrequency, order, sampleRate))
 
 		var hpSections []biquad.Coefficients
 		if LinkwitzRileyNeedsHPInvert(order) {
-			hpSections = LinkwitzRileyHPInverted(cutoffFrequency, order, sampleRate)
+			hpSections = mustDesign(LinkwitzRileyHPInverted(cutoffFrequency, order, sampleRate))
 		} else {
-			hpSections = LinkwitzRileyHP(cutoffFrequency, order, sampleRate)
+			hpSections = mustDesign(LinkwitzRileyHP(cutoffFrequency, order, sampleRate))
 		}
 
 		lpChain := biquad.NewChain(lpSections)
@@ -213,81 +214,66 @@ func TestLinkwitzRiley_NeedsHPInvert(t *testing.T) {
 	}
 }
 
-// TestLinkwitzRiley_FamilySignature validates Butterworth-squared passband flatness
-// and monotonic stopband for the lowpass.
-func TestLinkwitzRiley_FamilySignature(t *testing.T) {
+// TestLinkwitzRiley_Monotone checks the Butterworth-squared shape: a
+// monotone lowpass with exactly -6.02 dB at the crossover.
+func TestLinkwitzRiley_Monotone(t *testing.T) {
 	sampleRate := 48000.0
 	cutoffFrequency := 1000.0
-	sections := LinkwitzRileyLP(cutoffFrequency, 4, sampleRate)
 
-	passband := measureBandSignature(sections, 10, 0.3*cutoffFrequency, 10, sampleRate)
-	stop := measureBandSignature(sections, 2*cutoffFrequency, 0.45*sampleRate, 100, sampleRate)
+	for _, order := range []int{2, 3, 4, 5, 8} {
+		sections := mustDesign(LinkwitzRileyLP(cutoffFrequency, order, sampleRate))
 
-	if passband.spanDB > 0.1 {
-		t.Fatalf("LR4 LP passband should be very flat: span=%.3f dB", passband.spanDB)
-	}
-
-	if passband.extrema > 0 {
-		t.Fatalf("LR4 LP passband should be monotonic: extrema=%d", passband.extrema)
-	}
-
-	if stop.extrema != 0 {
-		t.Fatalf("LR4 LP stopband should be monotonic: extrema=%d", stop.extrema)
-	}
-}
-
-// TestLinkwitzRiley_DoubledSections verifies that even orders are exactly doubled Butterworth.
-func TestLinkwitzRiley_DoubledSections(t *testing.T) {
-	sampleRate := 48000.0
-	cutoffFrequency := 1000.0
-	order := 8
-
-	bwLP := ButterworthLP(cutoffFrequency, order/2, sampleRate)
-	lrLP := LinkwitzRileyLP(cutoffFrequency, order, sampleRate)
-
-	if len(lrLP) != 2*len(bwLP) {
-		t.Fatalf("LR%d LP: expected %d sections, got %d", order, 2*len(bwLP), len(lrLP))
-	}
-
-	for i, bwCoeff := range bwLP {
-		// First half should match.
-		lrCoeff := lrLP[i]
-		if !coeffEqual(bwCoeff, lrCoeff) {
-			t.Errorf("section %d: Butterworth %+v != LR first half %+v", i, bwCoeff, lrCoeff)
+		if v := monotoneViolation(sections, 1, 0.49*sampleRate, sampleRate, 20000, false); v > tol {
+			t.Errorf("LR%d LP: response rises by %.3g dB, want monotone", order, v)
 		}
-		// Second half should also match.
-		lrCoeff2 := lrLP[len(bwLP)+i]
-		if !coeffEqual(bwCoeff, lrCoeff2) {
-			t.Errorf("section %d: Butterworth %+v != LR second half %+v", i, bwCoeff, lrCoeff2)
+
+		if got := cascadeMagDB(sections, cutoffFrequency, sampleRate); math.Abs(got+20*math.Log10(2)) > 1e-9 {
+			t.Errorf("LR%d LP: |H(fc)| = %.12f dB, want -6.0206 dB", order, got)
 		}
 	}
 }
 
-// TestLinkwitzRiley_OddOrderSections verifies odd orders are built from
-// adjacent Butterworth orders.
-func TestLinkwitzRiley_OddOrderSections(t *testing.T) {
+// TestLinkwitzRiley_SectionsAreButterworthSections verifies that an LR cascade
+// holds exactly the sections of its two Butterworth prototypes (orders N and
+// N for even 2N, N and N+1 for odd 2N+1), sorted into the package's section
+// order: ascending Q, first-order sections last.
+func TestLinkwitzRiley_SectionsAreButterworthSections(t *testing.T) {
 	sampleRate := 48000.0
 	cutoffFrequency := 1000.0
-	order := 5
 
-	bwLow := ButterworthLP(cutoffFrequency, order/2, sampleRate)
-	bwHigh := ButterworthLP(cutoffFrequency, (order+1)/2, sampleRate)
-	lrLP := LinkwitzRileyLP(cutoffFrequency, order, sampleRate)
+	for _, order := range []int{2, 3, 4, 5, 8, 9} {
+		for _, hp := range []bool{false, true} {
+			design, lr := ButterworthLP, LinkwitzRileyLP
+			if hp {
+				design, lr = ButterworthHP, LinkwitzRileyHP
+			}
 
-	if len(lrLP) != len(bwLow)+len(bwHigh) {
-		t.Fatalf("LR%d LP: expected %d sections, got %d", order, len(bwLow)+len(bwHigh), len(lrLP))
-	}
+			want := append(mustDesign(design(cutoffFrequency, order/2, sampleRate)),
+				mustDesign(design(cutoffFrequency, (order+1)/2, sampleRate))...)
+			got := mustDesign(lr(cutoffFrequency, order, sampleRate))
 
-	for i, bwCoeff := range bwLow {
-		if !coeffEqual(bwCoeff, lrLP[i]) {
-			t.Errorf("section %d: Butterworth-low %+v != LR %+v", i, bwCoeff, lrLP[i])
-		}
-	}
+			if len(got) != len(want) {
+				t.Fatalf("LR%d hp=%v: %d sections, want %d", order, hp, len(got), len(want))
+			}
 
-	for i, bwCoeff := range bwHigh {
-		j := len(bwLow) + i
-		if !coeffEqual(bwCoeff, lrLP[j]) {
-			t.Errorf("section %d: Butterworth-high %+v != LR %+v", j, bwCoeff, lrLP[j])
+			used := make([]bool, len(want))
+
+			for i, g := range got {
+				found := false
+
+				for j, w := range want {
+					if !used[j] && coeffEqual(g, w) {
+						used[j], found = true, true
+						break
+					}
+				}
+
+				if !found {
+					t.Errorf("LR%d hp=%v: section %d %+v is not a Butterworth prototype section", order, hp, i, g)
+				}
+			}
+
+			assertSectionOrder(t, got)
 		}
 	}
 }
@@ -299,9 +285,9 @@ func TestLinkwitzRiley_OddOrderSumNotAllpass(t *testing.T) {
 
 	cutoffFrequency := 1000.0
 	for _, order := range []int{3, 5, 7} {
-		lp := biquad.NewChain(LinkwitzRileyLP(cutoffFrequency, order, sampleRate))
-		hp := biquad.NewChain(LinkwitzRileyHP(cutoffFrequency, order, sampleRate))
-		hpInv := biquad.NewChain(LinkwitzRileyHPInverted(cutoffFrequency, order, sampleRate))
+		lp := biquad.NewChain(mustDesign(LinkwitzRileyLP(cutoffFrequency, order, sampleRate)))
+		hp := biquad.NewChain(mustDesign(LinkwitzRileyHP(cutoffFrequency, order, sampleRate)))
+		hpInv := biquad.NewChain(mustDesign(LinkwitzRileyHPInverted(cutoffFrequency, order, sampleRate)))
 
 		lpH := lp.Response(cutoffFrequency, sampleRate)
 		sum := 20 * math.Log10(cmplxAbs(lpH+hp.Response(cutoffFrequency, sampleRate)))
@@ -323,8 +309,8 @@ func TestLinkwitzRiley_HighOrders(t *testing.T) {
 	cutoffFrequency := 1000.0
 
 	for _, order := range []int{20, 21, 24, 33, 48} {
-		lowPass := LinkwitzRileyLP(cutoffFrequency, order, sampleRate)
-		highPass := LinkwitzRileyHP(cutoffFrequency, order, sampleRate)
+		lowPass := mustDesign(LinkwitzRileyLP(cutoffFrequency, order, sampleRate))
+		highPass := mustDesign(LinkwitzRileyHP(cutoffFrequency, order, sampleRate))
 
 		if lowPass == nil {
 			t.Errorf("LR%d LP: got nil", order)
@@ -339,7 +325,7 @@ func TestLinkwitzRiley_HighOrders(t *testing.T) {
 		lowOrder := order / 2
 		highOrder := (order + 1) / 2
 
-		expectedSections := len(ButterworthLP(cutoffFrequency, lowOrder, sampleRate)) + len(ButterworthLP(cutoffFrequency, highOrder, sampleRate))
+		expectedSections := len(mustDesign(ButterworthLP(cutoffFrequency, lowOrder, sampleRate))) + len(mustDesign(ButterworthLP(cutoffFrequency, highOrder, sampleRate)))
 		if len(lowPass) != expectedSections {
 			t.Errorf("LR%d LP: expected %d sections, got %d", order, expectedSections, len(lowPass))
 		}
@@ -364,8 +350,8 @@ func TestLinkwitzRileyHPInverted_Polarity(t *testing.T) {
 	cutoffFrequency := 1000.0
 	order := 2
 
-	highPass := LinkwitzRileyHP(cutoffFrequency, order, sampleRate)
-	hpInv := LinkwitzRileyHPInverted(cutoffFrequency, order, sampleRate)
+	highPass := mustDesign(LinkwitzRileyHP(cutoffFrequency, order, sampleRate))
+	hpInv := mustDesign(LinkwitzRileyHPInverted(cutoffFrequency, order, sampleRate))
 
 	if len(highPass) != len(hpInv) {
 		t.Fatalf("section count mismatch: %d vs %d", len(highPass), len(hpInv))

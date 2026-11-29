@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/cwbudde/algo-dsp/dsp/filter/biquad"
+	"github.com/cwbudde/algo-dsp/dsp/filter/design/pass"
 )
 
 // assertPassesImpulseThrough checks that a section built from c reproduces its
@@ -92,48 +93,31 @@ func TestPeakOrfanidisUndesignableIsPassThrough(t *testing.T) {
 	assertPassesImpulseThrough(t, "Peak+Orfanidis", got)
 }
 
-// TestButterworthCascadeUndesignableIsPassThrough checks that a cascade whose
-// order is honoured but whose frequency is not stays transparent. A single
-// muting section would silence the whole cascade.
-func TestButterworthCascadeUndesignableIsPassThrough(t *testing.T) {
+// TestButterworthCascadeUndesignableReportsError checks the cascade
+// contract: a frequency outside (0, Nyquist) yields nil sections and an error
+// wrapping pass.ErrInvalidParams. (Before the cascades returned errors, such
+// a design came back as pass-through sections.)
+func TestButterworthCascadeUndesignableReportsError(t *testing.T) {
 	for _, order := range []int{1, 2, 3, 4, 5} {
 		for _, design := range []struct {
 			name string
-			fn   func(freq float64, order int, sampleRate float64) []biquad.Coefficients
+			fn   func(freq float64, order int, sampleRate float64) ([]biquad.Coefficients, error)
 		}{
 			{"ButterworthLP", ButterworthLP},
 			{"ButterworthHP", ButterworthHP},
 		} {
-			t.Run(design.name, func(t *testing.T) {
-				sections := design.fn(20000, order, 32000)
-				if len(sections) != (order+1)/2 {
-					t.Fatalf("order %d: got %d sections, want %d", order, len(sections), (order+1)/2)
-				}
-
-				for i, c := range sections {
-					if c != biquad.Identity() {
-						t.Fatalf("order %d section %d: got %#v, want biquad.Identity()", order, i, c)
-					}
-				}
-
-				in := []float64{1, 0, 0, 0, 0.5, -0.25, 0, 0}
-				buf := append([]float64(nil), in...)
-
-				biquad.NewChain(sections).ProcessBlock(buf)
-
-				for i := range in {
-					if buf[i] != in[i] {
-						t.Fatalf("order %d: sample %d = %v, want %v (cascade is not transparent)", order, i, buf[i], in[i])
-					}
-				}
-			})
+			sections, err := design.fn(20000, order, 32000)
+			if sections != nil || !errors.Is(err, pass.ErrInvalidParams) {
+				t.Fatalf("%s order %d: got %d sections, err %v; want nil, pass.ErrInvalidParams",
+					design.name, order, len(sections), err)
+			}
 		}
 	}
 }
 
-// TestButterworthCascadeNonFiniteIsPassThrough covers the same contract for
+// TestButterworthCascadeNonFiniteReportsError covers the same contract for
 // non-finite parameters, which a plain range check lets through.
-func TestButterworthCascadeNonFiniteIsPassThrough(t *testing.T) {
+func TestButterworthCascadeNonFiniteReportsError(t *testing.T) {
 	params := []struct {
 		name             string
 		freq, sampleRate float64
@@ -145,16 +129,12 @@ func TestButterworthCascadeNonFiniteIsPassThrough(t *testing.T) {
 
 	for _, p := range params {
 		for _, order := range []int{1, 2, 3, 4, 5} {
-			for _, c := range ButterworthLP(p.freq, order, p.sampleRate) {
-				if c != biquad.Identity() {
-					t.Fatalf("ButterworthLP(%s, order %d): got %#v, want biquad.Identity()", p.name, order, c)
-				}
+			if got, err := ButterworthLP(p.freq, order, p.sampleRate); got != nil || !errors.Is(err, pass.ErrInvalidParams) {
+				t.Fatalf("ButterworthLP(%s, order %d): got %d sections, err %v", p.name, order, len(got), err)
 			}
 
-			for _, c := range ButterworthHP(p.freq, order, p.sampleRate) {
-				if c != biquad.Identity() {
-					t.Fatalf("ButterworthHP(%s, order %d): got %#v, want biquad.Identity()", p.name, order, c)
-				}
+			if got, err := ButterworthHP(p.freq, order, p.sampleRate); got != nil || !errors.Is(err, pass.ErrInvalidParams) {
+				t.Fatalf("ButterworthHP(%s, order %d): got %d sections, err %v", p.name, order, len(got), err)
 			}
 		}
 	}

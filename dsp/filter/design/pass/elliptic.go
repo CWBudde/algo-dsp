@@ -1,9 +1,9 @@
 package pass
 
 import (
+	"fmt"
 	"math"
 	"math/cmplx"
-	"sort"
 
 	"github.com/cwbudde/algo-dsp/dsp/filter/biquad"
 	"github.com/cwbudde/algo-dsp/internal/ellipticmath"
@@ -11,133 +11,147 @@ import (
 
 const (
 	ellipticTol       = 2.2e-16
-	ellipticRootTol   = 1e-9
 	ellipticEpsilon   = 2.220446049250313e-16
 	arcJacSNMaxIter   = 10
 	arcJacImagCheck   = 1e-7
 	ellipticSeriesLen = 7
 )
 
-// EllipticLP designs a lowpass elliptic (Cauer) filter cascade.
+// MaxEllipticOrder is the highest order accepted by the elliptic designers.
+const MaxEllipticOrder = 20
+
+// EllipticLP designs a lowpass elliptic (Cauer) cascade.
 //
-// Elliptic filters provide the sharpest transition from passband to stopband
-// among classical IIR filter types, at the cost of ripple in both regions.
-// The rippleDB parameter controls passband ripple (in dB, typical 0.1-1.0),
-// while stopbandDB controls the minimum stopband attenuation (in dB, typical 40-80).
+// freq is the passband ripple edge: the gain stays within [−rippleDB, 0] dB
+// from DC up to freq and |H(freq)| = −rippleDB dB. From the stopband edge (see
+// [EllipticLPStopbandEdge]) up to Nyquist the gain stays at or below
+// −stopbandDB dB, touching it at every stopband ripple maximum. Odd orders
+// reach 0 dB at DC, even orders −rippleDB dB.
 //
-// The design uses the standard analog elliptic prototype (poles and zeros
-// placed via Jacobi elliptic functions) followed by bilinear transform.
-func EllipticLP(freq float64, order int, rippleDB, stopbandDB, sampleRate float64) []biquad.Coefficients {
-	if order <= 0 {
-		return nil
-	}
-
-	if !validPassband(freq, sampleRate) {
-		return nil
-	}
-
-	if rippleDB <= 0 || stopbandDB <= rippleDB {
-		return nil
-	}
-
-	k, ok := bilinearK(freq, sampleRate)
-	if !ok {
-		return nil
-	}
-
-	az, ap, ak, ok := ellipticAnalogPrototype(order, rippleDB, stopbandDB)
-	if !ok {
-		return nil
-	}
-
-	dz, dp, dk, ok := bilinearZPK(az, ap, ak, k)
-	if !ok {
-		return nil
-	}
-
-	sections := zpkToSections(dz, dp, dk)
-	if len(sections) == 0 {
-		return nil
-	}
-
-	normalizeCascadeLP(sections)
-
-	return sections
+// rippleDB is the peak-to-peak passband ripple and stopbandDB the minimum
+// stopband attenuation, both in dB; they must be finite with
+// 0 < rippleDB < stopbandDB. The order must lie in [1, [MaxEllipticOrder]].
+// Each zero pair shares a section with the pole pair nearest to it, and each
+// section has unity DC gain except the first, which also carries the overall
+// passband gain. Sections are ordered by ascending Q; for odd orders the last
+// section is first-order. Errors wrap [ErrInvalidParams].
+func EllipticLP(freq float64, order int, rippleDB, stopbandDB, sampleRate float64) ([]biquad.Coefficients, error) {
+	return elliptic("EllipticLP", freq, order, rippleDB, stopbandDB, sampleRate, false)
 }
 
-// EllipticHP designs a highpass elliptic (Cauer) filter cascade.
+// EllipticHP designs a highpass elliptic (Cauer) cascade.
 //
-// Applies an LP-to-HP frequency transformation to the analog elliptic prototype
-// before the bilinear transform. The passband (above freq) has controlled ripple,
-// and the stopband (below freq) has controlled minimum attenuation.
-func EllipticHP(freq float64, order int, rippleDB, stopbandDB, sampleRate float64) []biquad.Coefficients {
-	if order <= 0 {
-		return nil
-	}
-
-	if !validPassband(freq, sampleRate) {
-		return nil
-	}
-
-	if rippleDB <= 0 || stopbandDB <= rippleDB {
-		return nil
-	}
-
-	k, ok := bilinearK(freq, sampleRate)
-	if !ok {
-		return nil
-	}
-
-	az, ap, ak, ok := ellipticAnalogPrototype(order, rippleDB, stopbandDB)
-	if !ok {
-		return nil
-	}
-
-	hz, hp, hk, ok := lpToHPZPK(az, ap, ak)
-	if !ok {
-		return nil
-	}
-
-	dz, dp, dk, ok := bilinearZPK(hz, hp, hk, k)
-	if !ok {
-		return nil
-	}
-
-	sections := zpkToSections(dz, dp, dk)
-	if len(sections) == 0 {
-		return nil
-	}
-
-	normalizeCascadeHP(sections)
-
-	return sections
+// freq is the passband ripple edge: the gain stays within [−rippleDB, 0] dB
+// from freq up to Nyquist, and at or below −stopbandDB dB from DC up to the
+// stopband edge (see [EllipticHPStopbandEdge]). Odd orders reach 0 dB at
+// Nyquist, even orders −rippleDB dB. Everything else is as for [EllipticLP].
+func EllipticHP(freq float64, order int, rippleDB, stopbandDB, sampleRate float64) ([]biquad.Coefficients, error) {
+	return elliptic("EllipticHP", freq, order, rippleDB, stopbandDB, sampleRate, true)
 }
 
-func ellipticAnalogPrototype(order int, rippleDB, stopbandDB float64) ([]complex128, []complex128, float64, bool) {
-	if order <= 0 {
-		return nil, nil, 0, false
+// EllipticLPStopbandEdge returns the stopband edge in Hz of the filter that
+// [EllipticLP] designs for the same arguments: the lowest frequency from which
+// on the gain stays at or below −stopbandDB dB.
+func EllipticLPStopbandEdge(freq float64, order int, rippleDB, stopbandDB, sampleRate float64) (float64, error) {
+	proto, err := validateElliptic("EllipticLPStopbandEdge", freq, order, rippleDB, stopbandDB, sampleRate)
+	if err != nil {
+		return 0, err
 	}
 
+	return math.Atan(prewarp(freq, sampleRate)*proto.stopEdge) * sampleRate / math.Pi, nil
+}
+
+// EllipticHPStopbandEdge returns the stopband edge in Hz of the filter that
+// [EllipticHP] designs for the same arguments: the highest frequency up to
+// which the gain stays at or below −stopbandDB dB.
+func EllipticHPStopbandEdge(freq float64, order int, rippleDB, stopbandDB, sampleRate float64) (float64, error) {
+	proto, err := validateElliptic("EllipticHPStopbandEdge", freq, order, rippleDB, stopbandDB, sampleRate)
+	if err != nil {
+		return 0, err
+	}
+
+	return math.Atan(prewarp(freq, sampleRate)/proto.stopEdge) * sampleRate / math.Pi, nil
+}
+
+func elliptic(name string, freq float64, order int, rippleDB, stopbandDB, sampleRate float64, highpass bool) ([]biquad.Coefficients, error) {
+	proto, err := validateElliptic(name, freq, order, rippleDB, stopbandDB, sampleRate)
+	if err != nil {
+		return nil, err
+	}
+
+	sections, err := proto.digital(prewarp(freq, sampleRate), highpass)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+
+	return sections, nil
+}
+
+func validateElliptic(name string, freq float64, order int, rippleDB, stopbandDB, sampleRate float64) (ellipticProto, error) {
+	if err := validateDesign(freq, order, 1, MaxEllipticOrder, sampleRate); err != nil {
+		return ellipticProto{}, fmt.Errorf("%s: %w", name, err)
+	}
+
+	if err := validatePositiveDB("ripple", rippleDB); err != nil {
+		return ellipticProto{}, fmt.Errorf("%s: %w", name, err)
+	}
+
+	if err := validatePositiveDB("stopband attenuation", stopbandDB); err != nil {
+		return ellipticProto{}, fmt.Errorf("%s: %w", name, err)
+	}
+
+	if !(stopbandDB > rippleDB) {
+		return ellipticProto{}, fmt.Errorf("%s: %w: stopband attenuation %v dB must exceed ripple %v dB",
+			name, ErrInvalidParams, stopbandDB, rippleDB)
+	}
+
+	proto, ok := ellipticPrototype(order, rippleDB, stopbandDB)
+	if !ok {
+		return ellipticProto{}, fmt.Errorf("%s: %w: no elliptic prototype for order %d, ripple %v dB, stopband %v dB",
+			name, ErrInvalidParams, order, rippleDB, stopbandDB)
+	}
+
+	return proto, nil
+}
+
+// ellipticProto is a normalised elliptic lowpass prototype with its passband
+// ripple edge at ω = 1 and its stopband edge at ω = stopEdge = 1/k, k being
+// the selectivity modulus.
+type ellipticProto struct {
+	prototype
+
+	stopEdge float64
+}
+
+// ellipticPrototype ports scipy's ellipap: zeros ±j/(k·sn(u_j, k)), poles from
+// the Jacobi functions at v0 = K·sc⁻¹(1/ε, k1)/(N·K(k1)), with k from the
+// degree equation. The overall DC gain is 1 for odd N and 1/sqrt(1+ε²) for
+// even N.
+func ellipticPrototype(order int, rippleDB, stopbandDB float64) (ellipticProto, bool) {
 	epsSq := dbToMinusOne(rippleDB)
 
 	stopSq := dbToMinusOne(stopbandDB)
-	if epsSq <= 0 || stopSq <= 0 {
-		return nil, nil, 0, false
+	if !(epsSq > 0) || !(stopSq > 0) {
+		return ellipticProto{}, false
 	}
 
 	ck1Sq := epsSq / stopSq
 	if !(ck1Sq > 0 && ck1Sq < 1) {
-		return nil, nil, 0, false
+		return ellipticProto{}, false
 	}
 
 	if order == 1 {
-		p := -math.Sqrt(1.0 / epsSq)
-		return nil, []complex128{complex(p, 0)}, -p, true
+		// First order: H(s) = (1/ε)/(s + 1/ε); |H|² = 1/(1 + ε²ω²) reaches the
+		// stopband level 1/(1 + ε²/k1²) at ω = 1/k1.
+		return ellipticProto{
+			prototype: prototype{sections: []protoSection{{pole: complex(-1/math.Sqrt(epsSq), 0)}}, gain: 1},
+			stopEdge:  1 / math.Sqrt(ck1Sq),
+		}, true
 	}
 
-	m := ellipdegParam(order, ck1Sq, ellipticTol)
+	m := ellipdegParam(order, ck1Sq)
 	if !(m > 0 && m < 1) {
-		return nil, nil, 0, false
+		return ellipticProto{}, false
 	}
 
 	kmod := math.Sqrt(m)
@@ -145,387 +159,84 @@ func ellipticAnalogPrototype(order int, rippleDB, stopbandDB float64) ([]complex
 	ck1 := math.Sqrt(ck1Sq)
 
 	val0, _ := ellipticmath.EllipK(ck1, ellipticTol)
-	if capk == 0 || val0 == 0 || math.IsNaN(capk) || math.IsNaN(val0) || math.IsInf(capk, 0) || math.IsInf(val0, 0) {
-		return nil, nil, 0, false
+	if !isFinitePositive(capk) || !isFinitePositive(val0) {
+		return ellipticProto{}, false
 	}
 
 	start := 1 - order%2
 	svals := make([]float64, 0, (order+1)/2)
 	cvals := make([]float64, 0, (order+1)/2)
 	dvals := make([]float64, 0, (order+1)/2)
-	zerosBase := make([]complex128, 0, order)
+	zeros := make([]float64, 0, order/2)
 
 	for j := start; j < order; j += 2 {
 		u := float64(j) * capk / float64(order)
 
 		sn, cn, dn, ok := jacobiSCDFloat(u, kmod, ellipticTol)
 		if !ok {
-			return nil, nil, 0, false
+			return ellipticProto{}, false
 		}
 
 		svals = append(svals, sn)
 		cvals = append(cvals, cn)
-
 		dvals = append(dvals, dn)
+
 		if math.Abs(sn) > ellipticEpsilon {
-			zerosBase = append(zerosBase, complex(0, 1)/complex(kmod*sn, 0))
+			zeros = append(zeros, 1/(kmod*sn))
 		}
+	}
+
+	if len(zeros) != order/2 {
+		return ellipticProto{}, false
 	}
 
 	eps := math.Sqrt(epsSq)
 
 	r := arcJacSC1(1.0/eps, ck1Sq, ellipticTol)
-	if !(r > 0) || math.IsNaN(r) || math.IsInf(r, 0) {
-		return nil, nil, 0, false
+	if !isFinitePositive(r) {
+		return ellipticProto{}, false
 	}
 
 	v0 := capk * r / (float64(order) * val0)
 
 	sv, cv, dv, ok := jacobiSCDFloat(v0, math.Sqrt(1.0-m), ellipticTol)
 	if !ok {
-		return nil, nil, 0, false
+		return ellipticProto{}, false
 	}
 
-	polesBase := make([]complex128, len(svals))
+	poles := make([]complex128, len(svals))
 	for i := range svals {
 		den := 1.0 - (dvals[i]*sv)*(dvals[i]*sv)
 		if math.Abs(den) <= ellipticEpsilon {
-			return nil, nil, 0, false
+			return ellipticProto{}, false
 		}
 
-		num := complex(cvals[i]*dvals[i]*sv*cv, svals[i]*dv)
-		polesBase[i] = -num / complex(den, 0)
-	}
+		// scipy's formula gives the lower-half-plane member of each pair;
+		// keep its conjugate. For odd N, u = 0 (the first entry) gives the
+		// real pole, whose imaginary part is exactly zero because sn(0) = 0.
+		re := -cvals[i] * dvals[i] * sv * cv / den
+		im := svals[i] * dv / den
 
-	poles := make([]complex128, 0, order)
-	if order%2 == 1 {
-		norm2 := 0.0
-		for _, p := range polesBase {
-			norm2 += real(p * cmplx.Conj(p))
+		if !(re < 0) || math.IsNaN(im) || math.IsInf(im, 0) {
+			return ellipticProto{}, false
 		}
 
-		thr := ellipticEpsilon * math.Sqrt(norm2)
-
-		poles = append(poles, polesBase...)
-		for _, p := range polesBase {
-			if math.Abs(imag(p)) > thr {
-				poles = append(poles, cmplx.Conj(p))
-			}
-		}
-	} else {
-		poles = append(poles, polesBase...)
-		for _, p := range polesBase {
-			poles = append(poles, cmplx.Conj(p))
-		}
+		poles[i] = complex(re, im)
 	}
 
-	zeros := make([]complex128, 0, len(zerosBase)*2)
-	for _, z := range zerosBase {
-		zeros = append(zeros, z, cmplx.Conj(z))
+	proto := ellipticProto{
+		prototype: prototype{sections: pairZeros(poles, zeros), gain: 1},
+		stopEdge:  1 / kmod,
 	}
-
-	prodP := complexProductNeg(poles)
-
-	prodZ := complex(1, 0)
-	if len(zeros) > 0 {
-		prodZ = complexProductNeg(zeros)
-	}
-
-	if prodZ == 0 {
-		return nil, nil, 0, false
-	}
-
-	gain := real(prodP / prodZ)
 	if order%2 == 0 {
-		gain /= math.Sqrt(1.0 + epsSq)
+		proto.gain = 1 / math.Sqrt(1+epsSq)
 	}
 
-	if gain == 0 || math.IsNaN(gain) || math.IsInf(gain, 0) {
-		return nil, nil, 0, false
-	}
-
-	return zeros, poles, gain, true
+	return proto, true
 }
 
-func lpToHPZPK(z, p []complex128, k float64) ([]complex128, []complex128, float64, bool) {
-	degree := len(p) - len(z)
-	if degree < 0 {
-		return nil, nil, 0, false
-	}
-
-	zh := make([]complex128, 0, len(z)+degree)
-	for _, zr := range z {
-		if zr == 0 {
-			return nil, nil, 0, false
-		}
-
-		zh = append(zh, 1.0/zr)
-	}
-
-	for i := 0; i < degree; i++ {
-		zh = append(zh, 0)
-	}
-
-	ph := make([]complex128, 0, len(p))
-	for _, pr := range p {
-		if pr == 0 {
-			return nil, nil, 0, false
-		}
-
-		ph = append(ph, 1.0/pr)
-	}
-
-	kh := k
-	if len(z) > 0 {
-		kh *= real(complexProductNeg(z))
-	}
-
-	if len(p) > 0 {
-		den := real(complexProductNeg(p))
-		if den == 0 || math.IsNaN(den) || math.IsInf(den, 0) {
-			return nil, nil, 0, false
-		}
-
-		kh /= den
-	}
-
-	if kh == 0 || math.IsNaN(kh) || math.IsInf(kh, 0) {
-		return nil, nil, 0, false
-	}
-
-	return zh, ph, kh, true
-}
-
-func bilinearZPK(z, p []complex128, kGain, k float64) ([]complex128, []complex128, float64, bool) {
-	degree := len(p) - len(z)
-	if degree < 0 {
-		return nil, nil, 0, false
-	}
-
-	zd := make([]complex128, 0, len(z)+degree)
-	for _, zr := range z {
-		den := 1.0 - complex(k, 0)*zr
-		if den == 0 {
-			return nil, nil, 0, false
-		}
-
-		zd = append(zd, (1.0+complex(k, 0)*zr)/den)
-	}
-
-	for i := 0; i < degree; i++ {
-		zd = append(zd, -1)
-	}
-
-	pd := make([]complex128, 0, len(p))
-	for _, pr := range p {
-		den := 1.0 - complex(k, 0)*pr
-		if den == 0 {
-			return nil, nil, 0, false
-		}
-
-		pd = append(pd, (1.0+complex(k, 0)*pr)/den)
-	}
-
-	num := complexProductOneMinusK(z, k)
-
-	den := complexProductOneMinusK(p, k)
-	if den == 0 {
-		return nil, nil, 0, false
-	}
-
-	kd := kGain * real(num/den)
-	if kd == 0 || math.IsNaN(kd) || math.IsInf(kd, 0) {
-		return nil, nil, 0, false
-	}
-
-	return zd, pd, kd, true
-}
-
-func zpkToSections(z, p []complex128, gain float64) []biquad.Coefficients {
-	if len(p) == 0 {
-		return nil
-	}
-
-	pGroups := groupRoots(p)
-	zGroups := groupRoots(z)
-
-	if len(pGroups) == 0 {
-		return nil
-	}
-
-	sort.Slice(pGroups, func(i, j int) bool {
-		if len(pGroups[i]) != len(pGroups[j]) {
-			return len(pGroups[i]) > len(pGroups[j])
-		}
-
-		return groupImagAbs(pGroups[i]) > groupImagAbs(pGroups[j])
-	})
-
-	var zComplex, zSingle [][]complex128
-
-	for _, g := range zGroups {
-		if len(g) == 2 {
-			zComplex = append(zComplex, g)
-		} else {
-			zSingle = append(zSingle, g)
-		}
-	}
-
-	out := make([]biquad.Coefficients, 0, len(pGroups))
-	for _, pg := range pGroups {
-		var zg []complex128
-
-		if len(pg) == 2 {
-			if len(zComplex) > 0 {
-				zg = zComplex[0]
-				zComplex = zComplex[1:]
-			} else if len(zSingle) > 0 {
-				zg = zSingle[0]
-				zSingle = zSingle[1:]
-			}
-		} else {
-			if len(zSingle) > 0 {
-				zg = zSingle[0]
-				zSingle = zSingle[1:]
-			} else if len(zComplex) > 0 {
-				zg = zComplex[0]
-				zComplex = zComplex[1:]
-			}
-		}
-
-		b0, b1, b2 := quadFromRoots(zg)
-		_, a1, a2 := quadFromRoots(pg)
-		out = append(out, biquad.Coefficients{
-			B0: b0, B1: b1, B2: b2,
-			A1: a1, A2: a2,
-		})
-	}
-
-	if len(out) > 0 && !math.IsNaN(gain) && !math.IsInf(gain, 0) && gain != 0 {
-		out[0].B0 *= gain
-		out[0].B1 *= gain
-		out[0].B2 *= gain
-	}
-
-	return out
-}
-
-func groupRoots(roots []complex128) [][]complex128 {
-	if len(roots) == 0 {
-		return nil
-	}
-
-	sortedRoots := append([]complex128(nil), roots...)
-	sort.Slice(sortedRoots, func(i, j int) bool {
-		ii := imag(sortedRoots[i])
-
-		jj := imag(sortedRoots[j])
-		if ii != jj {
-			return ii > jj
-		}
-
-		return real(sortedRoots[i]) < real(sortedRoots[j])
-	})
-
-	used := make([]bool, len(sortedRoots))
-	groups := make([][]complex128, 0, (len(sortedRoots)+1)/2)
-	reals := make([]complex128, 0, len(sortedRoots))
-
-	for i, r := range sortedRoots {
-		if used[i] {
-			continue
-		}
-
-		if math.Abs(imag(r)) <= ellipticRootTol {
-			used[i] = true
-
-			reals = append(reals, complex(real(r), 0))
-
-			continue
-		}
-
-		target := cmplx.Conj(r)
-		best := -1
-		bestDist := math.MaxFloat64
-
-		for j, rr := range sortedRoots {
-			if i == j || used[j] {
-				continue
-			}
-
-			d := cmplx.Abs(rr - target)
-			if d < bestDist {
-				bestDist = d
-				best = j
-			}
-		}
-
-		used[i] = true
-		if best != -1 && bestDist <= 1e-4 {
-			used[best] = true
-			groups = append(groups, []complex128{r, sortedRoots[best]})
-		} else {
-			groups = append(groups, []complex128{r})
-		}
-	}
-
-	sort.Slice(reals, func(i, j int) bool { return real(reals[i]) < real(reals[j]) })
-
-	for i := 0; i+1 < len(reals); i += 2 {
-		groups = append(groups, []complex128{reals[i], reals[i+1]})
-	}
-
-	if len(reals)%2 == 1 {
-		groups = append(groups, []complex128{reals[len(reals)-1]})
-	}
-
-	return groups
-}
-
-func groupImagAbs(g []complex128) float64 {
-	if len(g) == 0 {
-		return 0
-	}
-
-	maxImag := 0.0
-	for _, r := range g {
-		if a := math.Abs(imag(r)); a > maxImag {
-			maxImag = a
-		}
-	}
-
-	return maxImag
-}
-
-func quadFromRoots(group []complex128) (float64, float64, float64) {
-	switch len(group) {
-	case 0:
-		return 1, 0, 0
-	case 1:
-		r := group[0]
-		return 1, -real(r), 0
-	default:
-		r1, r2 := group[0], group[1]
-		return 1, -real(r1 + r2), real(r1 * r2)
-	}
-}
-
-func complexProductNeg(v []complex128) complex128 {
-	out := complex(1, 0)
-	for _, x := range v {
-		out *= -x
-	}
-
-	return out
-}
-
-func complexProductOneMinusK(v []complex128, k float64) complex128 {
-	out := complex(1, 0)
-	for _, x := range v {
-		out *= 1.0 - complex(k, 0)*x
-	}
-
-	return out
+func isFinitePositive(v float64) bool {
+	return v > 0 && !math.IsInf(v, 0)
 }
 
 func jacobiSCDFloat(uAbs, k, tol float64) (float64, float64, float64, bool) {
@@ -621,21 +332,30 @@ func arcJacSN(w complex128, m, tol float64) complex128 {
 	return complex(K, 0) * u
 }
 
-func ellipdegParam(n int, m1, tol float64) float64 {
+func ellipdegParam(n int, m1 float64) float64 {
 	if n <= 0 || !(m1 > 0 && m1 < 1) {
 		return math.NaN()
 	}
 
+	// K(k1) and K'(k1) = K(sqrt(1−m1)) by the arithmetic-geometric mean,
+	// K(k) = π / (2·AGM(1, k')), which needs only the moduli themselves and
+	// stays accurate to rounding for every k1. The former K(sqrt(1−m1)) via
+	// Landen rounded sqrt(1−m1) to 1 for selective specs (K' = ∞, nil
+	// design), and ellipticmath.EllipK's K' rebuilds k1 from its complement,
+	// which loses about eps/k1² relative accuracy for 1e-6 < k1 < 1e-2
+	// (4e-8 at R = 1 dB, As = 80 dB).
 	k1 := math.Sqrt(m1)
-	K1, _ := ellipticmath.EllipK(k1, tol)
+	k1c := math.Sqrt((1 - k1) * (1 + k1))
+	K1 := math.Pi / (2 * agm(1, k1c))
+	K1p := math.Pi / (2 * agm(1, k1))
 
-	K1p, _ := ellipticmath.EllipK(math.Sqrt(1.0-m1), tol)
-	if K1 <= 0 || K1p <= 0 || math.IsNaN(K1) || math.IsNaN(K1p) || math.IsInf(K1, 0) || math.IsInf(K1p, 0) {
+	if !isFinitePositive(K1) || !isFinitePositive(K1p) {
 		return math.NaN()
 	}
 
-	q1 := math.Exp(-math.Pi * K1p / K1)
-	q := math.Pow(q1, 1.0/float64(n))
+	// Nome q = q1^(1/n) with q1 = exp(−π·K'/K), formed directly so that q1
+	// cannot underflow for very selective specs.
+	q := math.Exp(-math.Pi * K1p / (K1 * float64(n)))
 
 	num := 0.0
 	for mnum := 0; mnum < ellipticSeriesLen; mnum++ {
@@ -650,56 +370,15 @@ func ellipdegParam(n int, m1, tol float64) float64 {
 	return 16.0 * q * math.Pow(num/den, 4.0)
 }
 
-func dbToMinusOne(db float64) float64 {
-	return math.Expm1(math.Ln10 * db / 10.0)
-}
-
-func normalizeCascadeLP(sections []biquad.Coefficients) {
-	if len(sections) == 0 {
-		return
-	}
-
-	gain := 1.0
-
-	for _, s := range sections {
-		den := 1 + s.A1 + s.A2
-		if den == 0 {
-			return
+// agm returns the arithmetic-geometric mean of a and b > 0.
+func agm(a, b float64) float64 {
+	for range 64 {
+		if math.Abs(a-b) <= 1e-16*a {
+			break
 		}
 
-		gain *= (s.B0 + s.B1 + s.B2) / den
+		a, b = (a+b)/2, math.Sqrt(a*b)
 	}
 
-	if gain == 0 || math.IsNaN(gain) || math.IsInf(gain, 0) {
-		return
-	}
-
-	sections[0].B0 /= gain
-	sections[0].B1 /= gain
-	sections[0].B2 /= gain
-}
-
-func normalizeCascadeHP(sections []biquad.Coefficients) {
-	if len(sections) == 0 {
-		return
-	}
-
-	gain := 1.0
-
-	for _, s := range sections {
-		den := 1 - s.A1 + s.A2
-		if den == 0 {
-			return
-		}
-
-		gain *= (s.B0 - s.B1 + s.B2) / den
-	}
-
-	if gain == 0 || math.IsNaN(gain) || math.IsInf(gain, 0) {
-		return
-	}
-
-	sections[0].B0 /= gain
-	sections[0].B1 /= gain
-	sections[0].B2 /= gain
+	return (a + b) / 2
 }

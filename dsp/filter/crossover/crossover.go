@@ -1,6 +1,7 @@
 package crossover
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/cwbudde/algo-dsp/dsp/filter/biquad"
@@ -41,17 +42,21 @@ func New(freq float64, order int, sampleRate float64) (*Crossover, error) {
 		return nil, fmt.Errorf("crossover: frequency must be in (0, %v), got %v", sampleRate/2, freq)
 	}
 
-	lpCoeffs := pass.LinkwitzRileyLP(freq, order, sampleRate)
+	lpCoeffs, lpErr := pass.LinkwitzRileyLP(freq, order, sampleRate)
 
-	var hpCoeffs []biquad.Coefficients
+	var (
+		hpCoeffs []biquad.Coefficients
+		hpErr    error
+	)
+
 	if pass.LinkwitzRileyNeedsHPInvert(order) {
-		hpCoeffs = pass.LinkwitzRileyHPInverted(freq, order, sampleRate)
+		hpCoeffs, hpErr = pass.LinkwitzRileyHPInverted(freq, order, sampleRate)
 	} else {
-		hpCoeffs = pass.LinkwitzRileyHP(freq, order, sampleRate)
+		hpCoeffs, hpErr = pass.LinkwitzRileyHP(freq, order, sampleRate)
 	}
 
-	if lpCoeffs == nil || hpCoeffs == nil {
-		return nil, fmt.Errorf("crossover: failed to design LR%d at %.1f Hz", order, freq)
+	if err := errors.Join(lpErr, hpErr); err != nil {
+		return nil, fmt.Errorf("crossover: failed to design LR%d at %.1f Hz: %w", order, freq, err)
 	}
 
 	return &Crossover{

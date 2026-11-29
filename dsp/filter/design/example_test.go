@@ -19,7 +19,12 @@ func ExamplePeakCascade() {
 }
 
 func ExampleButterworthLP() {
-	coeffs := design.ButterworthLP(1000, 4, 48000)
+	coeffs, err := design.ButterworthLP(1000, 4, 48000)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+
 	chain := biquad.NewChain(coeffs)
 
 	fmt.Printf("sections=%d order=%d\n", len(coeffs), chain.Order())
@@ -34,7 +39,12 @@ func ExampleButterworthLP() {
 }
 
 func ExampleLinkwitzRileyLP() {
-	coeffs := design.LinkwitzRileyLP(1000, 4, 48000)
+	coeffs, err := design.LinkwitzRileyLP(1000, 4, 48000)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+
 	chain := biquad.NewChain(coeffs)
 
 	fmt.Printf("sections=%d order=%d\n", len(coeffs), chain.Order())

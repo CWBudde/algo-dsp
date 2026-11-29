@@ -46,9 +46,13 @@
 // keeps returning a zero section on purpose; do not "fix" it to match this
 // package.
 //
-// The cascade designers returning []biquad.Coefficients keep their existing
-// contract: a nil slice means "no filter", which is unambiguous because an
-// empty cascade cannot be mistaken for a mute. When such a designer accepts
-// the requested order but not the requested frequency, its sections are
-// pass-through for the same reason as above.
+// The high-order lowpass/highpass cascade designers ([ButterworthLP],
+// [Chebyshev1LP], [EllipticLP], [BesselLP], [LinkwitzRileyLP] and their
+// highpass counterparts, wrapping design/pass) return
+// ([]biquad.Coefficients, error) instead: for any undesignable parameter —
+// order, frequency, sample rate, ripple or attenuation — they return nil
+// sections and an error wrapping pass.ErrInvalidParams, never pass-through
+// sections. Callers that want a transparent stage on failure substitute it
+// themselves. The design/pass package documentation states what freq means
+// for each family and the section order they share.
 package design

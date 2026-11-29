@@ -101,8 +101,8 @@ func Octave(fraction int, sampleRate float64, opts ...Option) *Bank {
 
 	bands := make([]Band, 0, len(specs))
 	for _, spec := range specs {
-		lp := biquad.NewChain(design.ButterworthLP(spec.high, cfg.order, sampleRate))
-		hp := biquad.NewChain(design.ButterworthHP(spec.low, cfg.order, sampleRate))
+		lp := biquad.NewChain(cascadeOrPassThrough(design.ButterworthLP(spec.high, cfg.order, sampleRate)))
+		hp := biquad.NewChain(cascadeOrPassThrough(design.ButterworthHP(spec.low, cfg.order, sampleRate)))
 		bands = append(bands, Band{
 			CenterFreq: spec.center,
 			LowCutoff:  spec.low,
@@ -148,8 +148,8 @@ func Custom(centers []float64, bandwidth float64, sampleRate float64, opts ...Op
 			continue
 		}
 
-		lp := biquad.NewChain(design.ButterworthLP(fHi, cfg.order, sampleRate))
-		hp := biquad.NewChain(design.ButterworthHP(fLo, cfg.order, sampleRate))
+		lp := biquad.NewChain(cascadeOrPassThrough(design.ButterworthLP(fHi, cfg.order, sampleRate)))
+		hp := biquad.NewChain(cascadeOrPassThrough(design.ButterworthHP(fLo, cfg.order, sampleRate)))
 		bands = append(bands, Band{
 			CenterFreq: fc,
 			LowCutoff:  fLo,
@@ -258,4 +258,15 @@ func octaveBandSpecs(fraction int, sampleRate, lowerHz, upperHz float64) []bandS
 	}
 
 	return specs
+}
+
+// cascadeOrPassThrough keeps the bank's behaviour from before the cascade
+// designers returned errors: an undesignable band edge (for example one at or
+// above Nyquist) yields an empty, transparent chain instead of failing.
+func cascadeOrPassThrough(sections []biquad.Coefficients, err error) []biquad.Coefficients {
+	if err != nil {
+		return nil
+	}
+
+	return sections
 }

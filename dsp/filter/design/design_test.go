@@ -1,11 +1,13 @@
 package design
 
 import (
+	"errors"
 	"math"
 	"math/cmplx"
 	"testing"
 
 	"github.com/cwbudde/algo-dsp/dsp/filter/biquad"
+	"github.com/cwbudde/algo-dsp/dsp/filter/design/pass"
 )
 
 const tol = 1e-9
@@ -104,7 +106,7 @@ func TestDesigners_ValidateAcrossSampleRates(t *testing.T) {
 func TestButterworthLP_OrderAndShape(t *testing.T) {
 	sr := 48000.0
 
-	coeffs := ButterworthLP(1000, 5, sr)
+	coeffs := mustCascade(ButterworthLP(1000, 5, sr))
 	if len(coeffs) != 3 {
 		t.Fatalf("len=%d, want 3", len(coeffs))
 	}
@@ -126,7 +128,7 @@ func TestButterworthLP_OrderAndShape(t *testing.T) {
 func TestButterworthHP_OrderAndShape(t *testing.T) {
 	sampleRate := 48000.0
 
-	coeffs := ButterworthHP(1000, 5, sampleRate)
+	coeffs := mustCascade(ButterworthHP(1000, 5, sampleRate))
 	if len(coeffs) != 3 {
 		t.Fatalf("len=%d, want 3", len(coeffs))
 	}
@@ -145,34 +147,14 @@ func TestButterworthHP_OrderAndShape(t *testing.T) {
 	}
 }
 
-func TestChebyshev1ParityWithRefFormulas(t *testing.T) {
-	sampleRate := 48000.0
-	freq := 1000.0
-	order := 4
-	ripple := 2.0
-
-	c1lp := Chebyshev1LP(freq, order, ripple, sampleRate)
-	c1hp := Chebyshev1HP(freq, order, ripple, sampleRate)
-	ref1lp := refCheby1LP(freq, order, ripple, sampleRate)
-	ref1hp := refCheby1HP(freq, order, ripple, sampleRate)
-
-	if !coeffSliceEqual(c1lp, ref1lp) {
-		t.Fatal("Chebyshev1LP parity mismatch")
-	}
-
-	if !coeffSliceEqual(c1hp, ref1hp) {
-		t.Fatal("Chebyshev1HP parity mismatch")
-	}
-}
-
 func TestChebyshevResponseShape(t *testing.T) {
 	sr := 48000.0
 	freq := 1000.0
 	order := 4
 	ripple := 2.0
 
-	c1lp := biquad.NewChain(Chebyshev1LP(freq, order, ripple, sr))
-	c1hp := biquad.NewChain(Chebyshev1HP(freq, order, ripple, sr))
+	c1lp := biquad.NewChain(mustCascade(Chebyshev1LP(freq, order, ripple, sr)))
+	c1hp := biquad.NewChain(mustCascade(Chebyshev1HP(freq, order, ripple, sr)))
 
 	if !(magChain(c1lp, 100, sr) > magChain(c1lp, 10000, sr)) {
 		t.Fatal("Chebyshev1LP shape check failed")
@@ -183,33 +165,12 @@ func TestChebyshevResponseShape(t *testing.T) {
 	}
 }
 
-func TestChebyshev2ParityWithRefFormulas(t *testing.T) {
-	sr := 48000.0
-	freq := 1000.0
-	order := 4
-	ripple := 2.0
-
-	gotLP := Chebyshev2LP(freq, order, ripple, sr)
-	gotHP := Chebyshev2HP(freq, order, ripple, sr)
-
-	refLP := refCheby2LP(freq, order, ripple, sr)
-	refHP := refCheby2HP(freq, order, ripple, sr)
-
-	if !coeffSliceEqual(gotLP, refLP) {
-		t.Fatal("Chebyshev2LP parity mismatch")
-	}
-
-	if !coeffSliceEqual(gotHP, refHP) {
-		t.Fatal("Chebyshev2HP parity mismatch")
-	}
-}
-
 func TestChebyshev2FiniteResponses(t *testing.T) {
 	for _, sr := range []float64{44100, 48000, 96000, 192000} {
 		for _, order := range []int{3, 4, 5} {
-			lp := Chebyshev2LP(1000, order, 2, sr)
+			lp := mustCascade(Chebyshev2LP(1000, order, 40, sr))
 
-			hp := Chebyshev2HP(1000, order, 2, sr)
+			hp := mustCascade(Chebyshev2HP(1000, order, 40, sr))
 			if len(lp) == 0 || len(hp) == 0 {
 				t.Fatalf("expected non-empty sections for sr=%v order=%d", sr, order)
 			}
@@ -262,12 +223,12 @@ func TestInvalidInputs(t *testing.T) {
 		t.Fatalf("unexpected bilinear zero-poly fallback: %#v", got)
 	}
 
-	if got := ButterworthLP(1000, 0, 48000); got != nil {
-		t.Fatalf("expected nil for order <= 0, got %#v", got)
+	if got, err := ButterworthLP(1000, 0, 48000); got != nil || !errors.Is(err, pass.ErrInvalidParams) {
+		t.Fatalf("expected nil and ErrInvalidParams for order <= 0, got %#v, %v", got, err)
 	}
 
-	if got := ButterworthHP(1000, 0, 48000); got != nil {
-		t.Fatalf("expected nil for order <= 0, got %#v", got)
+	if got, err := ButterworthHP(1000, 0, 48000); got != nil || !errors.Is(err, pass.ErrInvalidParams) {
+		t.Fatalf("expected nil and ErrInvalidParams for order <= 0, got %#v, %v", got, err)
 	}
 }
 
@@ -310,211 +271,74 @@ func sectionRoots(c biquad.Coefficients) (complex128, complex128) {
 	return r1, r2
 }
 
-func coeffSliceEqual(a, b []biquad.Coefficients) bool {
-	if len(a) != len(b) {
-		return false
+// mustCascade unwraps a cascade designer result whose parameters are valid by
+// construction.
+func mustCascade(sections []biquad.Coefficients, err error) []biquad.Coefficients {
+	if err != nil {
+		panic(err)
 	}
 
-	for i := range a {
-		if !almostEqual(a[i].B0, b[i].B0, 1e-12) ||
-			!almostEqual(a[i].B1, b[i].B1, 1e-12) ||
-			!almostEqual(a[i].B2, b[i].B2, 1e-12) ||
-			!almostEqual(a[i].A1, b[i].A1, 1e-12) ||
-			!almostEqual(a[i].A2, b[i].A2, 1e-12) {
-			return false
+	return sections
+}
+
+// TestCascadeWrappersMatchPass checks that the design-level wrappers return
+// exactly what the pass designers return, errors included. The designs
+// themselves are tested against scipy references and analytic properties in
+// the pass package.
+func TestCascadeWrappersMatchPass(t *testing.T) {
+	const (
+		sr = 48000.0
+		fc = 1000.0
+	)
+
+	type pair struct {
+		name    string
+		wrapper func(n int) ([]biquad.Coefficients, error)
+		direct  func(n int) ([]biquad.Coefficients, error)
+	}
+
+	pairs := []pair{
+		{"ButterworthLP", func(n int) ([]biquad.Coefficients, error) { return ButterworthLP(fc, n, sr) }, func(n int) ([]biquad.Coefficients, error) { return pass.ButterworthLP(fc, n, sr) }},
+		{"ButterworthHP", func(n int) ([]biquad.Coefficients, error) { return ButterworthHP(fc, n, sr) }, func(n int) ([]biquad.Coefficients, error) { return pass.ButterworthHP(fc, n, sr) }},
+		{"Chebyshev1LP", func(n int) ([]biquad.Coefficients, error) { return Chebyshev1LP(fc, n, 1, sr) }, func(n int) ([]biquad.Coefficients, error) { return pass.Chebyshev1LP(fc, n, 1, sr) }},
+		{"Chebyshev1HP", func(n int) ([]biquad.Coefficients, error) { return Chebyshev1HP(fc, n, 1, sr) }, func(n int) ([]biquad.Coefficients, error) { return pass.Chebyshev1HP(fc, n, 1, sr) }},
+		{"Chebyshev2LP", func(n int) ([]biquad.Coefficients, error) { return Chebyshev2LP(fc, n, 40, sr) }, func(n int) ([]biquad.Coefficients, error) { return pass.Chebyshev2LP(fc, n, 40, sr) }},
+		{"Chebyshev2HP", func(n int) ([]biquad.Coefficients, error) { return Chebyshev2HP(fc, n, 40, sr) }, func(n int) ([]biquad.Coefficients, error) { return pass.Chebyshev2HP(fc, n, 40, sr) }},
+		{"Chebyshev2LP3dB", func(n int) ([]biquad.Coefficients, error) { return Chebyshev2LP3dB(fc, n, 40, sr) }, func(n int) ([]biquad.Coefficients, error) { return pass.Chebyshev2LP3dB(fc, n, 40, sr) }},
+		{"Chebyshev2HP3dB", func(n int) ([]biquad.Coefficients, error) { return Chebyshev2HP3dB(fc, n, 40, sr) }, func(n int) ([]biquad.Coefficients, error) { return pass.Chebyshev2HP3dB(fc, n, 40, sr) }},
+		{"EllipticLP", func(n int) ([]biquad.Coefficients, error) { return EllipticLP(fc, n, 0.5, 60, sr) }, func(n int) ([]biquad.Coefficients, error) { return pass.EllipticLP(fc, n, 0.5, 60, sr) }},
+		{"EllipticHP", func(n int) ([]biquad.Coefficients, error) { return EllipticHP(fc, n, 0.5, 60, sr) }, func(n int) ([]biquad.Coefficients, error) { return pass.EllipticHP(fc, n, 0.5, 60, sr) }},
+		{"BesselLP", func(n int) ([]biquad.Coefficients, error) { return BesselLP(fc, n, sr) }, func(n int) ([]biquad.Coefficients, error) { return pass.BesselLP(fc, n, sr) }},
+		{"BesselHP", func(n int) ([]biquad.Coefficients, error) { return BesselHP(fc, n, sr) }, func(n int) ([]biquad.Coefficients, error) { return pass.BesselHP(fc, n, sr) }},
+		{"LinkwitzRileyLP", func(n int) ([]biquad.Coefficients, error) { return LinkwitzRileyLP(fc, n, sr) }, func(n int) ([]biquad.Coefficients, error) { return pass.LinkwitzRileyLP(fc, n, sr) }},
+		{"LinkwitzRileyHP", func(n int) ([]biquad.Coefficients, error) { return LinkwitzRileyHP(fc, n, sr) }, func(n int) ([]biquad.Coefficients, error) { return pass.LinkwitzRileyHP(fc, n, sr) }},
+		{"LinkwitzRileyHPInverted", func(n int) ([]biquad.Coefficients, error) { return LinkwitzRileyHPInverted(fc, n, sr) }, func(n int) ([]biquad.Coefficients, error) { return pass.LinkwitzRileyHPInverted(fc, n, sr) }},
+	}
+
+	for _, p := range pairs {
+		for _, n := range []int{0, 1, 2, 5, 8} {
+			got, gotErr := p.wrapper(n)
+			want, wantErr := p.direct(n)
+
+			if (gotErr == nil) != (wantErr == nil) {
+				t.Errorf("%s N=%d: err %v, pass err %v", p.name, n, gotErr, wantErr)
+				continue
+			}
+
+			if gotErr != nil && !errors.Is(gotErr, pass.ErrInvalidParams) {
+				t.Errorf("%s N=%d: err %v does not wrap pass.ErrInvalidParams", p.name, n, gotErr)
+			}
+
+			if len(got) != len(want) {
+				t.Errorf("%s N=%d: %d sections, pass %d", p.name, n, len(got), len(want))
+				continue
+			}
+
+			for i := range got {
+				if got[i] != want[i] {
+					t.Errorf("%s N=%d section %d: %+v, pass %+v", p.name, n, i, got[i], want[i])
+				}
+			}
 		}
-	}
-
-	return true
-}
-
-// refCheby1LP is a reference Chebyshev Type I lowpass implementation with
-// corrected sign convention (A1/A2 negated for subtraction-based biquad engine).
-func refCheby1LP(freq float64, order int, ripple float64, sampleRate float64) []biquad.Coefficients {
-	k := math.Tan(math.Pi * freq / sampleRate)
-	k2 := k * k
-	t := math.Asinh(ripple) / float64(order)
-	r1 := math.Sinh(t)
-	r0 := math.Cosh(t)
-	r0 = r0 * r0
-
-	out := make([]biquad.Coefficients, 0, (order+1)/2)
-	for i := (order / 2) - 1; i >= 0; i-- {
-		x := math.Cos(float64(2*i+1) * math.Pi / (2 * float64(order)))
-		b := 1 / (r0 - x*x)
-		a := k * 2 * b * r1 * x
-		n := 1 / (a + b + k2)
-		out = append(out, biquad.Coefficients{
-			B0: k2 * n, B1: 2 * k2 * n, B2: k2 * n,
-			A1: -2 * (b - k2) * n, A2: -(a - k2 - b) * n,
-		})
-	}
-
-	if order%2 != 0 {
-		out = append(out, butterworthFirstOrderLP(freq, sampleRate))
-	}
-
-	return out
-}
-
-// refCheby1HP is a reference Chebyshev Type I highpass implementation with
-// corrected sign convention.
-func refCheby1HP(freq float64, order int, ripple float64, sampleRate float64) []biquad.Coefficients {
-	k := math.Tan(math.Pi * freq / sampleRate)
-	k2 := k * k
-	t := math.Asinh(ripple) / float64(order)
-	r1 := math.Sinh(t)
-	r0 := math.Cosh(t)
-	r0 = r0 * r0
-
-	out := make([]biquad.Coefficients, 0, (order+1)/2)
-	for i := (order / 2) - 1; i >= 0; i-- {
-		s := math.Sin(float64(2*i+1) * math.Pi / (4 * float64(order)))
-		x := s * s
-		a := 1 / (r0 + 4*x - 4*x*x - 1)
-		b := 2 * k * a * r1 * (1 - 2*x)
-		n := 1 / (b + 1 + a*k2)
-		out = append(out, biquad.Coefficients{
-			B0: n, B1: -2 * n, B2: n,
-			A1: -2 * (1 - a*k2) * n, A2: -(b - 1 - a*k2) * n,
-		})
-	}
-
-	if order%2 != 0 {
-		out = append(out, butterworthFirstOrderHP(freq, sampleRate))
-	}
-
-	return out
-}
-
-// refCheby2LP is a reference Chebyshev Type II lowpass using analog prototype
-// (inverted Chebyshev I poles + imaginary-axis zeros) with bilinear transform.
-func refCheby2LP(freq float64, order int, ripple float64, sampleRate float64) []biquad.Coefficients {
-	wc := math.Tan(math.Pi * freq / sampleRate)
-
-	if ripple <= 0 {
-		ripple = 1
-	}
-
-	mu := math.Asinh(ripple) / float64(order)
-	out := make([]biquad.Coefficients, 0, (order+1)/2)
-
-	for i := 0; i < order/2; i++ {
-		phi := math.Pi * float64(2*i+1) / float64(2*order)
-		sigma1 := math.Sinh(mu) * math.Sin(phi)
-		omega1 := math.Cosh(mu) * math.Cos(phi)
-		pmag2 := sigma1*sigma1 + omega1*omega1
-		sigP := sigma1 / pmag2
-		omP := omega1 / pmag2
-		omZ := 1.0 / math.Cos(phi)
-
-		wpr := wc * sigP
-		wz := wc * omZ
-		wp2 := wpr*wpr + (wc*omP)*(wc*omP)
-		wz2 := wz * wz
-
-		bn0, bn1, bn2 := 1+wz2, -2+2*wz2, 1+wz2
-		ad0 := 1 + 2*wpr + wp2
-		ad1 := -2 + 2*wp2
-		ad2 := 1 - 2*wpr + wp2
-
-		b0, b1, b2 := bn0/ad0, bn1/ad0, bn2/ad0
-		a1, a2 := ad1/ad0, ad2/ad0
-		dc := (b0 + b1 + b2) / (1 + a1 + a2)
-		b0 /= dc
-		b1 /= dc
-		b2 /= dc
-		out = append(out, biquad.Coefficients{B0: b0, B1: b1, B2: b2, A1: a1, A2: a2})
-	}
-
-	if order%2 != 0 {
-		sp := wc / math.Sinh(mu)
-		g := sp / (1 + sp)
-		out = append(out, biquad.Coefficients{B0: g, B1: g, A1: (sp - 1) / (1 + sp)})
-	}
-
-	return out
-}
-
-// refCheby2HP is a reference Chebyshev Type II highpass using LP-to-HP analog
-// transform followed by bilinear transform.
-func refCheby2HP(freq float64, order int, ripple float64, sampleRate float64) []biquad.Coefficients {
-	wc := math.Tan(math.Pi * freq / sampleRate)
-
-	if ripple <= 0 {
-		ripple = 1
-	}
-
-	mu := math.Asinh(ripple) / float64(order)
-	out := make([]biquad.Coefficients, 0, (order+1)/2)
-
-	for i := 0; i < order/2; i++ {
-		phi := math.Pi * float64(2*i+1) / float64(2*order)
-		sigma1 := math.Sinh(mu) * math.Sin(phi)
-		omega1 := math.Cosh(mu) * math.Cos(phi)
-
-		hpSig := wc * sigma1
-		hpOm := wc * omega1
-		hpWz := wc * math.Cos(phi)
-
-		hp2 := hpSig*hpSig + hpOm*hpOm
-		wz2 := hpWz * hpWz
-
-		bn0, bn1, bn2 := 1+wz2, -2+2*wz2, 1+wz2
-		ad0 := 1 + 2*hpSig + hp2
-		ad1 := -2 + 2*hp2
-		ad2 := 1 - 2*hpSig + hp2
-
-		b0, b1, b2 := bn0/ad0, bn1/ad0, bn2/ad0
-		a1, a2 := ad1/ad0, ad2/ad0
-		nyq := (b0 - b1 + b2) / (1 - a1 + a2)
-		b0 /= nyq
-		b1 /= nyq
-		b2 /= nyq
-		out = append(out, biquad.Coefficients{B0: b0, B1: b1, B2: b2, A1: a1, A2: a2})
-	}
-
-	if order%2 != 0 {
-		sp := wc * math.Sinh(mu)
-		g := 1.0 / (1 + sp)
-		out = append(out, biquad.Coefficients{B0: g, B1: -g, A1: (sp - 1) / (1 + sp)})
-	}
-
-	return out
-}
-
-// butterworthFirstOrderLP and butterworthFirstOrderHP are test helpers
-// used by legacy test reference implementations
-func butterworthFirstOrderLP(freq, sampleRate float64) biquad.Coefficients {
-	if sampleRate <= 0 || freq <= 0 || freq >= sampleRate/2 {
-		return biquad.Coefficients{}
-	}
-
-	k := math.Tan(math.Pi * freq / sampleRate)
-	norm := 1 / (1 + k)
-
-	return biquad.Coefficients{
-		B0: k * norm,
-		B1: k * norm,
-		B2: 0,
-		A1: (k - 1) * norm,
-		A2: 0,
-	}
-}
-
-func butterworthFirstOrderHP(freq, sampleRate float64) biquad.Coefficients {
-	if sampleRate <= 0 || freq <= 0 || freq >= sampleRate/2 {
-		return biquad.Coefficients{}
-	}
-
-	k := math.Tan(math.Pi * freq / sampleRate)
-	norm := 1 / (1 + k)
-
-	return biquad.Coefficients{
-		B0: norm,
-		B1: -norm,
-		B2: 0,
-		A1: (k - 1) * norm,
-		A2: 0,
 	}
 }

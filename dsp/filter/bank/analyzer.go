@@ -178,8 +178,8 @@ func NewOctaveAnalyzer(fraction int, sampleRate float64, opts ...AnalyzerOption)
 
 		bandRate := sampleRate / float64(downsample)
 
-		lp := biquad.NewChain(design.ButterworthLP(spec.high, cfg.order, bandRate))
-		hp := biquad.NewChain(design.ButterworthHP(spec.low, cfg.order, bandRate))
+		lp := biquad.NewChain(cascadeOrPassThrough(design.ButterworthLP(spec.high, cfg.order, bandRate)))
+		hp := biquad.NewChain(cascadeOrPassThrough(design.ButterworthHP(spec.low, cfg.order, bandRate)))
 
 		envRate := sampleRate
 		if downPow > 0 {
@@ -189,7 +189,7 @@ func NewOctaveAnalyzer(fraction int, sampleRate float64, opts ...AnalyzerOption)
 		}
 
 		envHz := clampEnvelopeHz(cfg.envelopeHz, envRate)
-		env := biquad.NewChain(design.ButterworthLP(envHz, cfg.envelopeOrder, envRate))
+		env := biquad.NewChain(cascadeOrPassThrough(design.ButterworthLP(envHz, cfg.envelopeOrder, envRate)))
 
 		var rs *resample.Resampler
 

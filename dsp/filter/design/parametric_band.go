@@ -48,9 +48,9 @@ func ParametricBand(sampleRate, freqHz, gainDB, q float64, kind string, order in
 
 	switch kind {
 	case "highpass":
-		return pass.ButterworthHP(freqHz, order, sampleRate), nil
+		return pass.ButterworthHP(freqHz, order, sampleRate)
 	case "lowpass":
-		return pass.ButterworthLP(freqHz, order, sampleRate), nil
+		return pass.ButterworthLP(freqHz, order, sampleRate)
 	case "peak":
 		width := min(freqHz/q, 1.8*min(freqHz, sampleRate/2-freqHz))
 		return band.ButterworthPeak(sampleRate, freqHz, width, gainDB, order)

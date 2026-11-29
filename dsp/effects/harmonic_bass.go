@@ -1,6 +1,7 @@
 package effects
 
 import (
+	"errors"
 	"fmt"
 	"math"
 
@@ -297,11 +298,11 @@ func (b *HarmonicBass) rebuildFilters() error {
 		freq = minHarmonicBassFrequency
 	}
 
-	lp := design.ButterworthLP(freq, 3, b.sampleRate)
+	lp, lpErr := design.ButterworthLP(freq, 3, b.sampleRate)
 
-	hp := design.ButterworthHP(freq, 3, b.sampleRate)
-	if len(lp) == 0 || len(hp) == 0 {
-		return fmt.Errorf("harmonic bass crossover design failed for freq=%f sr=%f", freq, b.sampleRate)
+	hp, hpErr := design.ButterworthHP(freq, 3, b.sampleRate)
+	if err := errors.Join(lpErr, hpErr); err != nil {
+		return fmt.Errorf("harmonic bass crossover design failed for freq=%f sr=%f: %w", freq, b.sampleRate, err)
 	}
 
 	b.crossoverLP = biquad.NewChain(lp)
@@ -330,9 +331,9 @@ func (b *HarmonicBass) rebuildFilters() error {
 		hpFreq = 16.0
 	}
 
-	hpCoeffs := design.ButterworthHP(hpFreq, hpOrder, b.sampleRate)
-	if len(hpCoeffs) == 0 {
-		return fmt.Errorf("harmonic bass highpass design failed for freq=%f sr=%f", hpFreq, b.sampleRate)
+	hpCoeffs, err := design.ButterworthHP(hpFreq, hpOrder, b.sampleRate)
+	if err != nil {
+		return fmt.Errorf("harmonic bass highpass design failed for freq=%f sr=%f: %w", hpFreq, b.sampleRate, err)
 	}
 
 	b.highpass = biquad.NewChain(hpCoeffs)
