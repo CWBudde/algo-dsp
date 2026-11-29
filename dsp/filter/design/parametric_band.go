@@ -54,20 +54,10 @@ func ParametricBand(sampleRate, freqHz, gainDB, q float64, kind string, order in
 	case "peak":
 		width := min(freqHz/q, 1.8*min(freqHz, sampleRate/2-freqHz))
 		return band.ButterworthPeak(sampleRate, freqHz, width, gainDB, order)
-	case "lowshelf", "highshelf":
-		signedGain := gainDB
-		if kind == "lowshelf" {
-			signedGain = -gainDB
-		}
-
-		warped := math.Tan(math.Pi*freqHz/sampleRate) * math.Pow(10, signedGain/(40*float64(order)))
-
-		center := sampleRate / math.Pi * math.Atan(warped)
-		if kind == "lowshelf" {
-			return shelving.ButterworthLowShelf(sampleRate, center, gainDB, order)
-		}
-
-		return shelving.ButterworthHighShelf(sampleRate, center, gainDB, order)
+	case "lowshelf":
+		return shelving.ButterworthLowShelf(sampleRate, freqHz, gainDB, order)
+	case "highshelf":
+		return shelving.ButterworthHighShelf(sampleRate, freqHz, gainDB, order)
 	default:
 		return nil, fmt.Errorf("parametric band: unknown type %q", kind)
 	}

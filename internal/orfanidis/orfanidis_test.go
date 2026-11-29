@@ -137,7 +137,7 @@ func TestBandpassBLT_DegenerateMatchesLowpass(t *testing.T) {
 	}
 }
 
-func TestAnalogMagnitudeAndLimit(t *testing.T) {
+func TestAnalogMagnitude(t *testing.T) {
 	// A first-order shelf from 4 down to 2.
 	secs := []Section{{B0: 4, B1: 2, A0: 1, A1: 1}}
 
@@ -145,84 +145,12 @@ func TestAnalogMagnitudeAndLimit(t *testing.T) {
 		t.Errorf("DC magnitude = %v, want 4", got)
 	}
 
-	if got := analogLimit(secs); math.Abs(got-2) > 1e-12 {
-		t.Errorf("limit magnitude = %v, want 2", got)
+	if got := AnalogMagnitude(secs, 1e9); math.Abs(got-2) > 1e-8 {
+		t.Errorf("high-frequency magnitude = %v, want 2", got)
 	}
 
 	if got := AnalogMagnitude([]Section{{B0: 1}}, 1); !math.IsInf(got, 1) {
 		t.Errorf("zero denominator magnitude = %v, want +Inf", got)
-	}
-
-	if got := analogLimit([]Section{{B0: 1}}); !math.IsInf(got, 1) {
-		t.Errorf("zero denominator limit = %v, want +Inf", got)
-	}
-}
-
-// TestEdgeOmega_PlacesTheRequestedLevel is the property the shelving cutoff
-// convention depends on.
-func TestEdgeOmega_PlacesTheRequestedLevel(t *testing.T) {
-	gains := []float64{-24, -12, -3, 3, 12, 24}
-	orders := []int{1, 2, 3, 4, 6, 8}
-
-	for _, gainDB := range gains {
-		for _, order := range orders {
-			g := math.Pow(10, gainDB/20)
-
-			spec := Spec{
-				Order: order,
-				G0:    1,
-				G:     g,
-				Gb:    math.Pow(10, (gainDB-math.Copysign(0.05, gainDB))/20),
-				Gs:    math.Pow(10, math.Copysign(0.5, gainDB)/20),
-			}
-
-			build := func(wb float64) ([]Section, error) {
-				scaled := spec
-				scaled.WB = wb
-
-				return EllipticPrototype(scaled)
-			}
-
-			target := math.Sqrt((g*g + 1) * 0.5)
-
-			omega, err := EdgeOmega(build, target)
-			if err != nil {
-				t.Fatalf("gain %v order %d: %v", gainDB, order, err)
-			}
-
-			secs, err := build(1.0)
-			if err != nil {
-				t.Fatalf("build: %v", err)
-			}
-
-			if got := AnalogMagnitude(secs, omega); math.Abs(got-target) > 1e-9*target {
-				t.Errorf("gain %v order %d: |H(omega)| = %.12f, want %.12f", gainDB, order, got, target)
-			}
-		}
-	}
-}
-
-func TestEdgeOmega_Errors(t *testing.T) {
-	ok := func(float64) ([]Section, error) {
-		return []Section{{B0: 4, B1: 2, A0: 1, A1: 1}}, nil
-	}
-
-	if _, err := EdgeOmega(ok, 0); !errors.Is(err, ErrInvalidParams) {
-		t.Errorf("zero target: err = %v, want ErrInvalidParams", err)
-	}
-
-	if _, err := EdgeOmega(ok, math.NaN()); !errors.Is(err, ErrInvalidParams) {
-		t.Errorf("NaN target: err = %v, want ErrInvalidParams", err)
-	}
-
-	boom := errors.New("boom")
-	if _, err := EdgeOmega(func(float64) ([]Section, error) { return nil, boom }, 2); !errors.Is(err, boom) {
-		t.Errorf("build error: err = %v, want boom", err)
-	}
-
-	// A target outside the reachable range never brackets a crossing.
-	if _, err := EdgeOmega(ok, 100); !errors.Is(err, ErrInvalidParams) {
-		t.Errorf("unreachable target: err = %v, want ErrInvalidParams", err)
 	}
 }
 

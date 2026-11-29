@@ -7,162 +7,152 @@ import (
 	"github.com/cwbudde/algo-dsp/internal/orfanidis"
 )
 
-// shelfRippleDB is the ripple allowed on the shelf side of the transition for
-// the equiripple designers, matching the 0.05 dB convention used by the band
-// elliptic designer. Only the reference-side ripple is user controlled.
-const shelfRippleDB = 0.05
-
-// EllipticLowShelf designs an M-th order elliptic (Cauer) low-shelving filter.
+// EllipticLowShelf designs an M-th order elliptic (Cauer) low-shelving filter
+// with the shelf-side ripple fixed at DefaultShelfRippleDB.
 //
-// freqHz is the cutoff frequency in Hz, defined as in the Butterworth and
-// Chebyshev I designers by |H(freqHz)|² = (G² + 1)/2, i.e. roughly 3 dB below
-// the shelf gain. gainDB is the shelf gain in dB (positive for boost, negative
-// for cut). stopbandDB is the ripple bound in the flat 0 dB region (typical
-// 0.1–1.0 dB); it must be > 0 and must stay below the cutoff level itself,
-// |10·log10((G² + 1)/2)|, since a ripple band reaching past the cutoff leaves
-// no monotonic transition to anchor freqHz to. order must be >= 1.
-//
-// The design is equiripple on both sides of the transition, giving the steepest
-// transition of the four shelving families at the cost of ripple in both bands.
-func EllipticLowShelf(sampleRate, freqHz, gainDB, stopbandDB float64, order int) ([]biquad.Coefficients, error) {
-	return ellipticShelf(sampleRate, freqHz, gainDB, stopbandDB, order, false)
+// It is EllipticLowShelfRipples(sampleRate, freqHz, gainDB,
+// DefaultShelfRippleDB, flatRippleDB, order).
+func EllipticLowShelf(sampleRate, freqHz, gainDB, flatRippleDB float64, order int) ([]biquad.Coefficients, error) {
+	return ellipticShelf(sampleRate, freqHz, gainDB, DefaultShelfRippleDB, flatRippleDB, order, false)
 }
 
-// EllipticHighShelf designs an M-th order elliptic (Cauer) high-shelving filter.
+// EllipticHighShelf designs an M-th order elliptic (Cauer) high-shelving
+// filter with the shelf-side ripple fixed at DefaultShelfRippleDB.
 //
-// Parameters follow EllipticLowShelf; the shelf occupies the band above freqHz.
-func EllipticHighShelf(sampleRate, freqHz, gainDB, stopbandDB float64, order int) ([]biquad.Coefficients, error) {
-	return ellipticShelf(sampleRate, freqHz, gainDB, stopbandDB, order, true)
+// It is EllipticHighShelfRipples(sampleRate, freqHz, gainDB,
+// DefaultShelfRippleDB, flatRippleDB, order).
+func EllipticHighShelf(sampleRate, freqHz, gainDB, flatRippleDB float64, order int) ([]biquad.Coefficients, error) {
+	return ellipticShelf(sampleRate, freqHz, gainDB, DefaultShelfRippleDB, flatRippleDB, order, true)
 }
 
-func ellipticShelf(sampleRate, freqHz, gainDB, stopbandDB float64, order int, high bool) ([]biquad.Coefficients, error) {
-	if err := validateParams(sampleRate, freqHz, order); err != nil {
+// EllipticLowShelfRipples designs an M-th order elliptic (Cauer)
+// low-shelving filter (Orfanidis elliptic prototype) with both ripples
+// specified.
+//
+// freqHz is the cutoff frequency in Hz, where the response passes the
+// midpoint gainDB/2. gainDB is the shelf gain in dB (positive for boost,
+// negative for cut). Both ripples lie towards the inside of the shelf:
+//
+//   - shelfRippleDB: below freqHz the response stays between gainDB and
+//     gainDB ∓ shelfRippleDB (below the gain for a boost, above it for a cut);
+//   - flatRippleDB: above freqHz it stays between 0 dB and ±flatRippleDB
+//     (above 0 dB for a boost, below it for a cut). This is a one-sided
+//     ripple, not a stopband attenuation.
+//
+// Both must be finite and > 0; values above RippleGainFraction·|gainDB| are
+// reduced to that cap. Above order 8 both are further scaled by a common
+// factor when needed to keep the transition band at least 1e-6 wide in
+// relative frequency (see the package documentation). order must be in
+// [1, MaxOrder].
+//
+// For odd orders the response is exactly gainDB at DC and 0 dB at Nyquist; for
+// even orders it is gainDB ∓ shelfRippleDB at DC and ±flatRippleDB at Nyquist
+// (each after the cap and scaling). The design is equiripple on both sides of the
+// transition, giving the steepest transition of the four shelving families. A
+// cut is the exact reciprocal of the boost with the same |gainDB|.
+// gainDB == 0 returns ⌈order/2⌉ identity sections.
+func EllipticLowShelfRipples(
+	sampleRate, freqHz, gainDB, shelfRippleDB, flatRippleDB float64, order int,
+) ([]biquad.Coefficients, error) {
+	return ellipticShelf(sampleRate, freqHz, gainDB, shelfRippleDB, flatRippleDB, order, false)
+}
+
+// EllipticHighShelfRipples designs an M-th order elliptic (Cauer)
+// high-shelving filter with both ripples specified.
+//
+// Parameters follow EllipticLowShelfRipples with DC and Nyquist exchanged: the
+// shelf and its ripple lie above freqHz, the flat-side ripple below it.
+func EllipticHighShelfRipples(
+	sampleRate, freqHz, gainDB, shelfRippleDB, flatRippleDB float64, order int,
+) ([]biquad.Coefficients, error) {
+	return ellipticShelf(sampleRate, freqHz, gainDB, shelfRippleDB, flatRippleDB, order, true)
+}
+
+func ellipticShelf(
+	sampleRate, freqHz, gainDB, shelfRippleDB, flatRippleDB float64, order int, high bool,
+) ([]biquad.Coefficients, error) {
+	if err := validateParams(sampleRate, freqHz, gainDB, order); err != nil {
 		return nil, err
 	}
 
-	if stopbandDB <= 0 {
+	if !validRipple(shelfRippleDB) || !validRipple(flatRippleDB) {
 		return nil, ErrInvalidParams
 	}
 
-	if gainDB == 0 {
-		return passthroughSections(), nil
+	if isUnity(gainDB) {
+		return unitySections(order), nil
 	}
 
-	// The shelf-side ripple bound must sit strictly between the reference-side
-	// bound and the shelf gain.
-	gbDB := gainDB - math.Copysign(shelfRippleDB, gainDB)
-	if stopbandDB >= math.Abs(gbDB) {
-		return nil, ErrInvalidParams
+	spec := orfanidis.ShelfSpec{
+		Family:        orfanidis.ShelfElliptic,
+		Order:         order,
+		GainDB:        gainDB,
+		ShelfRippleDB: effectiveRipple(shelfRippleDB, gainDB),
+		FlatRippleDB:  effectiveRipple(flatRippleDB, gainDB),
 	}
 
-	G := db2Lin(gainDB)
-
-	spec := orfanidis.Spec{
-		Order: order,
-		G0:    1.0,
-		G:     G,
-		Gb:    db2Lin(gbDB),
-		Gs:    db2Lin(math.Copysign(stopbandDB, gainDB)),
+	spec, err := limitDiscrimination(spec)
+	if err != nil {
+		return nil, err
 	}
 
-	return buildShelf(spec, sampleRate, freqHz, G, high, orfanidis.EllipticPrototype)
+	return buildShelf(spec, sampleRate, freqHz, high)
 }
 
-// buildShelf turns an Orfanidis analog prototype into a shelving cascade.
-//
-// The prototype is first designed at WB = 1 to locate the analog frequency
-// where it reaches the package's cutoff level |H|² = (G² + 1)/2, then rebuilt
-// with WB scaled so that level lands exactly on freqHz. A high shelf uses the
-// reciprocal prewarped frequency and the substitution z → −z, since
-// H_HS(z) = H_LS(−z) maps the corner to π − ω_c.
-func buildShelf(
-	spec orfanidis.Spec,
-	sampleRate, freqHz, G float64,
-	high bool,
-	prototype func(orfanidis.Spec) ([]orfanidis.Section, error),
-) ([]biquad.Coefficients, error) {
-	build := func(wb float64) ([]orfanidis.Section, error) {
-		scaled := spec
-		scaled.WB = wb
+// ellipticMinTransition is the smallest 1 − k (k the elliptic selectivity,
+// i.e. the relative width of the analog transition band) the elliptic
+// designers produce. Narrower transitions put poles so close to the unit
+// circle that float64 biquad coefficients no longer represent the design.
+const ellipticMinTransition = 1e-6
 
-		return prototype(scaled)
-	}
-
-	target := math.Sqrt((G*G + 1) * 0.5)
-
-	omega, err := orfanidis.EdgeOmega(build, target)
-	if err != nil {
-		return nil, ErrInvalidParams
-	}
-
-	K := math.Tan(math.Pi * freqHz / sampleRate)
-	if high {
-		if K == 0 {
-			return nil, ErrInvalidParams
-		}
-
-		K = 1.0 / K
-	}
-
-	secs, err := build(K / omega)
-	if err != nil {
-		return nil, ErrInvalidParams
-	}
-
-	sections, err := orfanidis.LowpassBLT(secs)
-	if err != nil {
-		return nil, ErrInvalidParams
-	}
-
-	sections = foldGainSections(sections)
-	if len(sections) == 0 {
-		return nil, ErrInvalidParams
-	}
-
-	for _, s := range sections {
-		if !coeffsAreFinite(s) {
-			return nil, ErrInvalidParams
-		}
-	}
-
-	if high {
-		negateOddPowers(sections)
-	}
-
-	return sections, nil
+// maxDiscrimination returns the largest k1 for which an order-M elliptic
+// design keeps 1 − k >= ellipticMinTransition. From the degree equation
+// (nome q1 = q^M) and the small-k1, k-near-1 asymptotics
+// 1 − k ≈ 8·exp(π²M / (2·ln(k1/4))). For M <= 8 it exceeds the k1 = 1/3 that
+// the RippleGainFraction cap can produce, so only higher orders are affected.
+func maxDiscrimination(order int) float64 {
+	return 4 * math.Exp(math.Pi*math.Pi*float64(order)/(2*math.Log(ellipticMinTransition/8)))
 }
 
-// foldGainSections merges plain gain stages into the numerator of the following
-// section, so an even-order cascade reports M/2 biquads rather than M/2+1 and
-// the section count matches the other shelving families.
-func foldGainSections(sections []biquad.Coefficients) []biquad.Coefficients {
-	out := make([]biquad.Coefficients, 0, len(sections))
+// limitDiscrimination scales both ripples by a common factor until the
+// discrimination k1 is at most maxDiscrimination(order). The ripples shrink,
+// the response stays elliptic and keeps its midpoint at freqHz.
+func limitDiscrimination(spec orfanidis.ShelfSpec) (orfanidis.ShelfSpec, error) {
+	kMax := maxDiscrimination(spec.Order)
 
-	pending := 1.0
-
-	for _, s := range sections {
-		if s.B1 == 0 && s.B2 == 0 && s.A1 == 0 && s.A2 == 0 {
-			pending *= s.B0
-			continue
-		}
-
-		s.B0 *= pending
-		s.B1 *= pending
-		s.B2 *= pending
-		pending = 1.0
-
-		out = append(out, s)
+	k1, err := orfanidis.ShelfDiscrimination(spec)
+	if err != nil {
+		return spec, ErrInvalidParams
 	}
 
-	if pending != 1.0 {
-		if len(out) == 0 {
-			return []biquad.Coefficients{{B0: pending}}
-		}
-
-		out[len(out)-1].B0 *= pending
-		out[len(out)-1].B1 *= pending
-		out[len(out)-1].B2 *= pending
+	if k1 <= kMax {
+		return spec, nil
 	}
 
-	return out
+	scaled := func(c float64) orfanidis.ShelfSpec {
+		s := spec
+		s.ShelfRippleDB *= c
+		s.FlatRippleDB *= c
+
+		return s
+	}
+
+	// k1 grows monotonically with the common ripple scale c ∈ (0, 1].
+	lo, hi := 0.0, 1.0
+	for range 100 {
+		mid := 0.5 * (lo + hi)
+
+		k, err := orfanidis.ShelfDiscrimination(scaled(mid))
+		if err == nil && k <= kMax {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+
+	if lo == 0 {
+		return spec, ErrInvalidParams
+	}
+
+	return scaled(lo), nil
 }
