@@ -208,6 +208,7 @@ Phase 40: Benchmark Regression Guard                       [1 week]   🔄 In Pr
 Phase 41: SIMD Modal Oscillator Bank                       [2 weeks]  📋 Planned
 Phase 41b: Web Demo — Purpose, Hardening, Coverage         [2 weeks]  🔄 In Progress
 Phase 41c: SIMD Adoption in Existing Hot Paths             [1 week]   🔄 In Progress
+Phase 41d: Filter Design Correctness & Parameter Model     [3 weeks]  📋 Planned
 Phase 42: Release Readiness (v1.0)                         [1 week]   📋 Planned
 Phase 43: Tag and Publish v1.0                             [0.5 week] 📋 Planned
 
@@ -414,6 +415,9 @@ and NaN/Inf validation).
 
 > Open follow-up: elliptic shelving is split out as **Phase 32**.
 
+> Correction (2026-11-29): the Chebyshev I shelf is not a valid Chebyshev shelf, and NaN inputs
+> pass validation in the Butterworth and Chebyshev I paths. See **Phase 41d**.
+
 ### Phase 24: Optimization — Spectrum Fast Path & Benchmark Harness (Complete)
 
 - Zero-alloc fast path in spectrum helpers (removed temporary-unpacking allocations); spectrum
@@ -572,6 +576,9 @@ Exit criteria:
 
 > Note: `Chebyshev2*Shelf` coefficients and cutoff semantics changed as a result. See
 > CHANGELOG.md; boost/cut is no longer exactly reciprocal, matching the Butterworth family.
+
+> Correction (2026-11-29): the shared `(G²+1)/2` cutoff convention holds for Butterworth,
+> Chebyshev II and elliptic, not for Chebyshev I. **Phase 41d** revisits the anchor.
 
 ### Phase 33: Vocoder Finalization (Complete)
 
@@ -943,8 +950,209 @@ The first entry is the substantial one; the rest are progressively cheaper.
 > generic side. Measure against `-tags purego`, and keep an untouched kernel in the same run
 > as a control — if it does not read ~1.00x, nothing in that run is trustworthy.
 
+### Phase 41d: Filter Design Correctness and Parameter Model (Planned)
+
+A review of `dsp/filter/design/{pass,shelving,band}`, `peak_orfanidis.go`, `internal/orfanidis`
+and `internal/ellipticmath` (2026-11-29) found defects that the test suite cannot see: every test
+passes, but the tolerances are wide enough to accept wrong filters. All numbers below were measured
+at 48 kHz with a throwaway probe, not only derived. The phase changes exported API, so it must land
+before Phase 42.
+
+#### Findings
+
+**`pass` (lowpass/highpass)**
+
+| Family       | Finding                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Chebyshev I  | Odd orders are wrong: the pole angle uses `cos` where the real part needs `sin` (the same pole set for even N, a different one for odd N), and a Butterworth first-order section is appended (`chebyshev1.go:27-45`). N=3 at "1 dB": `H(fc)` = −10.9 dB, passband between −10.9 and +1.2 dB.                                                                                       |
+| Chebyshev I  | `rippleDB` is not dB. `cheby1RippleFactors` uses `asinh(rippleDB)` (`common.go:112`), so the argument is 1/ε and the knob runs backwards: 0.1 gives 20.0 dB of ripple, 1.0 gives 3.01 dB, 3.0 gives 0.46 dB.                                                                                                                                                                       |
+| Chebyshev I  | Even orders are normalised to 0 dB at DC, so the passband spans [0, +R] dB instead of [−R, 0], and `H(fc)` is 0 dB for even N but −R for odd N.                                                                                                                                                                                                                                    |
+| Chebyshev II | Poles, zeros, odd orders and the LP→HP transform are correct. `rippleDB` is 1/ε_s (`chebyshev2.go:157-163`): the default 2.0 is a 7 dB stopband, 40 is 32 dB. `freq` is the stopband edge, undocumented.                                                                                                                                                                           |
+| Elliptic     | The prototype is a faithful scipy port (`ellipap`, nome-series degree equation, Landen `sn`/`cd`). `normalizeCascadeLP/HP` (`elliptic.go:657-705`) then forces 0 dB at DC, so even orders ripple in [0, +R] dB (measured: N=4 and 6 peak at +1.000 dB for R=1).                                                                                                                    |
+| Elliptic     | `bilinearZPK` (`elliptic.go:336`) drops the factor `k^(np−nz)`. Odd-order lowpass gain is wrong by `tan(π·fc/fs)` before the renormalisation hides it, so the two must be fixed together.                                                                                                                                                                                          |
+| Elliptic     | `K1p := EllipK(sqrt(1−m1))` (`elliptic.go:632`) loses precision for small `m1` and returns `nil` for selective specs (R=0.01 dB, As=150 dB, N=6). `ellipticmath.EllipK(k1)` already returns an accurate K′.                                                                                                                                                                        |
+| Elliptic     | Pole-zero pairing sorts by z-plane imaginary part and pairs the highest-Q pole with the farthest zero; the whole gain sits in section 0 (`elliptic.go:356-428`).                                                                                                                                                                                                                   |
+| Bessel       | Poles and −3 dB scale factors are correct. The doc claims "maximally flat group delay" for `BesselHP` (`bessel.go:43`), which LP→HP does not preserve; BLT warping of the delay is not mentioned for the lowpass. Orders above 10 return `nil`.                                                                                                                                    |
+| All          | Section order differs per family (Butterworth low-Q first, the others high-Q first, elliptic by imaginary part). `freq` means −3 dB point, ripple edge or stopband edge depending on the family, undocumented. Non-positive ripple is replaced by 1 silently; NaN ripple yields NaN coefficients. `design/doc.go` promises pass-through sections where four families return `nil`. |
+
+**`shelving`**
+
+| Family                 | Finding                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Chebyshev I            | Wrong construction. The numerator is the denominator's pole set scaled by `g^(1/M)` (`lowshelf.go:75-80`). That is the Holters–Zölzer trick and holds only for Butterworth; for Chebyshev it gives `g²·(1+ε²T²(x/P))/(1+ε²T²(x))`. Order 4, ripple 0.5 dB, fc 1 kHz: a +20 dB shelf dips to −6.4 dB above fc, a −12 dB cut reaches +4.7 dB, and `H(fc)` is 19.77 dB (boost) or +3.04 dB (cut) instead of the documented 17.03 / −2.75 dB. |
+| All                    | The `(G²+1)/2` cutoff anchor puts boost and cut transitions apart by a factor `g^(1/M)`: 0.99 octave at ±12 dB order 2, 1.99 octaves at ±24 dB order 2. `graphic_eq.go:41-46` already shifts the frequency to undo this. "Roughly 3 dB below the shelf gain" (`doc.go:23`) is false for cuts.                                                                                                                                             |
+| Chebyshev II           | The cutoff target can fall inside the flat-band ripple (−1 dB gain with 0.5 dB ripple), where `EdgeOmega` returns one of several crossings. The 1e-6 anchor tests use exactly this case and pass for any crossing.                                                                                                                                                                                                                        |
+| Chebyshev II, elliptic | Gains near 0 dB error out: with 0.5 dB ripple, 1e-9, 0.04 and 0.3 dB all return `ErrInvalidParams`. effectchain and webdemo duplicate the constraint and fall back to an RBJ biquad, so a gain sweep through 0 dB switches filter family.                                                                                                                                                                                                 |
+| Elliptic               | Shelf-side ripple is an unexported constant 0.05 dB (`elliptic.go:13`). `stopbandDB` names a one-sided ripple around 0 dB, not an attenuation, and shares its argument slot with Chebyshev I's shelf-side `rippleDB`.                                                                                                                                                                                                                     |
+| All                    | `validateParams` (`common.go:13-23`) lets NaN through: `ButterworthLowShelf(NaN, …)` returns NaN coefficients with a nil error. Phase 23's "NaN/Inf validation" claim does not hold for Butterworth and Chebyshev I.                                                                                                                                                                                                                      |
+
+**`band` and biquad peaks**
+
+- The level at which `bandwidthHz` is measured is hard-coded per family: G−3 dB (Butterworth),
+  G−0.1 dB (Chebyshev I), 0.1 dB above the floor (Chebyshev II), G−0.05 dB (elliptic). Half-gain
+  width over nominal bandwidth for a +12 dB peak:
+
+  | N   | Butterworth | Chebyshev I | Chebyshev II | Elliptic |
+  | --- | ----------- | ----------- | ------------ | -------- |
+  | 4   | 1.17        | 1.35        | 0.75         | 1.29     |
+  | 8   | 1.08        | 1.08        | 0.93         | 1.02     |
+  | 12  | 1.06        | 1.04        | 0.97         | 1.00     |
+
+  Raising the order narrows three families and widens the fourth; switching family at N=4 changes
+  the width by 1.8×.
+
+- Plateau ripple (Chebyshev I, elliptic) and floor ripple (Chebyshev II, elliptic) are frozen at
+  0.1 and 0.05 dB. The effectchain `rippleDB`/`stopbandDB` controls never reach the band designers.
+- Even-order Chebyshev I and elliptic peaks reach G−0.1 / G−0.05 dB at f0, not G. Chebyshev II
+  leaves a 0.1 dB offset at DC.
+- `butterworthBWGainDB` (`butterworth_band.go:53-63`) returns 0 for exactly +3 dB, which is an
+  error (−3 dB works). Across the switch the half-gain width jumps from 1.12× to 0.49× nominal.
+  `ParametricBand(…, gain=3, order=4)` fails, and with it the whole EQ configure.
+- Chebyshev I and elliptic error for gains up to 0.1 dB; Chebyshev II at 0.1 dB returns a flat
+  broadband +0.1 dB.
+- "Order" means prototype order N in `band.*Band` (N biquads, even and ≥ 4 only), digital order
+  2N in `ButterworthPeak` and `ParametricBand`, and digital order M in `pass`/`shelving`. The
+  elliptic band returns N+1 sections, the others N; gain 0 returns one section before validating.
+- `bandParams` (`common.go:26-31`) validates against the arithmetic centre, but the transform is
+  geometric in `tan(w/2)`, so any `Δw < π` fits. `ParametricBand` clamps instead: Q 0.3 and Q 0.5
+  give identical coefficients.
+- Chebyshev I/II and elliptic sections are expanded to quartics and factored by Durand-Kerner
+  (`factor.go`, `internal/polyroot`), ill-conditioned near DC and Nyquist. Only Butterworth has the
+  analytic factoring.
+- `PeakRaw` deviates from Orfanidis' `peq.m` in four places: `W2` lacks a square root
+  (`peak_orfanidis.go:72`), the bandwidth term uses `Ω0` instead of `W2` (`:62-67`), `C` and `D`
+  use a product where the paper has `sqrt(F00·F11)` and `sqrt(G00·G11)` (`:83-84`), and the gain is
+  inverted (`:169`). The result never passes its own 1% check, so `Peak(…, WithNyquistGain(x))`
+  returns coefficients identical to the RBJ peak for every `x`.
+- `PeakCascade` is N identical RBJ biquads at `G^(1/N)`; the skirts do not get steeper.
+
+**Tests**
+
+- `almostEqual` in the `band` and `shelving` helpers switches to a relative comparison for
+  `tol < 1`, so `almostEqual(center, 12, 0.5)` accepts 6 to 18 dB.
+- `refCheby1LP`/`refCheby2LP` in `design_test.go` are copies of the implementation.
+  `TestChebyshev1LP_RippleEffect` had its failing assertion replaced by `t.Logf`.
+- Odd-order Chebyshev I, the Chebyshev I shelf above fc, band-edge gain, ripple bounds and
+  boost·cut for Chebyshev/elliptic are untested. The Bessel group-delay test allows 20%, which a
+  Butterworth passes. There are no scipy or `hpeq.m`/`peq.m` reference vectors.
+- Stability helpers skip the pole check for first-order sections (`A2 == 0`).
+
+#### Peak parameter model
+
+A high-order peak has these independent parameters: centre frequency, peak gain G, reference gain
+G0, prototype order N, one width, plateau ripple (Chebyshev I, elliptic) and floor ripple
+(Chebyshev II, elliptic). The level at which the width is measured is a convention, not a degree of
+freedom. Fixing it at the midpoint `sqrt(G·G0)` makes order a pure skirt-steepness control, makes
+boost and cut exact inverses, removes every small-gain singularity (Butterworth:
+`β = tan(Δw/2)·(G/G0)^(−1/(2N))`), and makes N=1 identical to the RBJ peak when
+`tan(Δw/2) = sin(w0)/(2Q)`.
+
+```go
+type WidthLevel uint8
+
+const (
+	LevelMidpoint  WidthLevel = iota // |H| = sqrt(G·G0), default
+	LevelBelowPeak                   // |H| = G ∓ LevelDB (Orfanidis GB)
+	LevelAboveRef                    // |H| = G0 ± LevelDB
+)
+
+type Width struct { // exactly one of Q, Octaves, Hz
+	Q, Octaves, Hz float64
+	Level          WidthLevel
+	LevelDB        float64
+}
+
+type PeakSpec struct {
+	SampleRate, FreqHz float64
+	GainDB, RefGainDB  float64 // GainDB is exact at FreqHz for every family and order
+	Width              Width
+	Family             Family
+	Order              int     // prototype order N >= 1, odd allowed; N biquads
+	PlateauRippleDB    float64 // Chebyshev I, elliptic
+	FloorRippleDB      float64 // Chebyshev II, elliptic
+}
+
+func DesignPeak(s PeakSpec) ([]biquad.Coefficients, error) // always N sections
+
+// MinOrder derives N from a plateau width and a skirt width, like hpeqord.
+func MinOrder(f Family, s PeakSpec, plateau, skirt Width) (int, error)
+```
+
+Each family designs at its natural edge level and rescales `WB = tan(Δw/2)/x_L`, with
+`e(L)² = (G²−L²)/(L²−G0²)`: `x_L = (e(L)/ε)^(1/N)` (Butterworth), `cosh(acosh(e(L)/ε)/N)`
+(Chebyshev I), `1/cosh(acosh(ε/e(L))/N)` (Chebyshev II), and the `acde` inverse (elliptic).
+
+#### Tasks
+
+Tests first, then fixes in dependency order.
+
+- [ ] Reproduce each finding as a failing test before touching the designer.
+- [ ] Replace the relative `almostEqual` in `band/helpers_test.go` and `shelving/helpers_test.go`
+      with explicit absolute and relative helpers; re-tighten every caller. Check first-order poles
+      in the stability helpers.
+- [ ] Check in reference vectors as testdata: SOS from scipy `cheby1`, `cheby2`, `ellip`, `bessel`
+      and coefficients from Orfanidis `hpeq.m` / `peq.m`, generated offline with the generating
+      script committed. No Python in CI. Delete `refCheby1LP`/`refCheby2LP`.
+- [ ] Add analytic property checks to `internal/testutil`: gain at the edge to 1e-9, ripple
+      envelope on a dense grid, extremum count, boost·cut = 1 to 1e-9, group delay against the
+      analog prototype, 20 Hz at 192 kHz for orders 12 to 16, NaN/Inf for every float argument.
+- [ ] `pass` Chebyshev I: poles `p_k = −sinh μ·sin φ_k + j·cosh μ·cos φ_k`, `φ_k = (2k+1)π/(2N)`,
+      real pole `−sinh μ` for odd N, `ε = sqrt(expm1(R·ln10/10))`, `μ = asinh(1/ε)/N`, even-order
+      DC gain `1/sqrt(1+ε²)`.
+- [ ] `pass` Chebyshev II: take `stopbandDB` with `ε_s = 1/sqrt(expm1(As·ln10/10))`; document the
+      stopband-edge convention; offer a −3 dB-normalised cutoff via `ω₃ = 1/cosh(acosh(1/ε_s)/N)`.
+- [ ] `pass` elliptic: multiply the digital gain by `k^(np−nz)` and remove
+      `normalizeCascadeLP/HP` in the same change; take K′ from `ellipticmath.EllipK(k1)`; pair each
+      pole with its nearest zero and normalise each section to unity passband gain; return the
+      stopband-edge frequency; bound the order.
+- [ ] `pass` Bessel: correct the group-delay claims; compute poles for any order instead of the
+      order-10 table. Optional: Thiran all-pole design for a digital maximally-flat delay.
+- [ ] `pass` API: return `([]biquad.Coefficients, error)`, reject non-finite and non-positive
+      parameters, one documented section order (ascending Q), one table in `doc.go` stating what
+      `freq` means per family. Add `Cheb1Ord`/`EllipOrd`-style order estimators.
+- [ ] `shelving` Chebyshev I: add a Chebyshev I prototype to `internal/orfanidis` (the closed form
+      already exists in `band/chebyshev1_band.go:38-95`), build through `buildShelf`, delete the
+      scaled-pole path in `lowshelf.go`.
+- [ ] `shelving` anchor: decide between `|H(fc)| = sqrt(G)` and the current `(G²+1)/2`. The
+      midpoint makes cut the exact inverse of boost in all four families and lets `graphic_eq.go`
+      drop its frequency shift; it reverses the Phase 32 choice, so record the decision in the
+      CHANGELOG. If `(G²+1)/2` stays, rewrite `doc.go` to say "3 dB from the higher plateau".
+- [ ] `shelving` edge: replace the `EdgeOmega` bisection with the closed-form inverse per family
+      and fail when the target lies inside a ripple band.
+- [ ] `shelving` small gains: clamp the effective ripple to a fraction of the gain so that no
+      finite gain errors; remove the duplicated constraint and RBJ fallback from callers.
+- [ ] `shelving` API: rename `stopbandDB` to `flatRippleDB`, expose the elliptic shelf-side
+      ripple, add explicit NaN/Inf checks and a finite-output check in all four families, balance
+      gain across sections.
+- [ ] `band`: implement `PeakSpec`/`DesignPeak` as above. Always return N sections, identity at
+      0 dB, validation before the 0 dB shortcut, orders N ≥ 1 including odd, edge validation
+      `Δw < π`. Keep the existing functions as thin wrappers or remove them with a CHANGELOG entry.
+- [ ] `band` factoring: closed-form section roots for Chebyshev I/II and elliptic via
+      `bandQuadraticRoots`, pole-zero pairing from the same branch, symmetric gain split; then
+      delete the Durand-Kerner path if nothing else uses `internal/polyroot`.
+- [ ] `PeakRaw`: port `peq.m` exactly, default the Nyquist gain to the analog value, return an
+      error instead of falling back to RBJ, test against `peq.m` numbers and assert the path taken.
+      Check whether it can share its core with the newer `PeakOrfanidisOctaves`
+      (`peak_orfanidis_octaves.go`), which already has a frequency-dependent Nyquist gain.
+      Document `PeakCascade` for what it is.
+- [ ] Consumers (`dsp/effectchain/filter_designer.go`, `runtime_extended.go`,
+      `internal/webdemo/eq.go`, `ParametricBand`, `GraphicEQ`): one meaning of "order", ripple
+      controls in real dB wired to the designers, no silent fallback, one shared implementation
+      for effectchain and webdemo.
+- [ ] Docs: fix `design/doc.go`, `shelving/doc.go` and the Phase 23 / Phase 32 claims.
+- [ ] Release: minor bump through `just tag-release`; CHANGELOG lists old signature, new signature
+      and call-site rewrite for each changed function.
+
+Exit criteria:
+
+- [ ] Every finding above has a test that failed before its fix.
+- [ ] `pass` matches scipy SOS references to 1e-10; `band` and `PeakRaw` match `hpeq.m`/`peq.m`.
+- [ ] Boost·cut = 1 to 1e-9 for every shelving and band family.
+- [ ] No designer returns NaN coefficients with a nil error.
+
 ### Phase 42: Release Readiness (v1.0) (Planned)
 
+- [ ] Phase 41d complete: it changes exported filter-design API and coefficients.
 - [ ] Full benchmark pass; confirm no major regressions vs baselines.
 - [ ] Full local CI (`just ci`) including race (`go test -race ./...`).
 - [ ] Finalize `CHANGELOG.md` and the placeholder `MIGRATION.md`; create the missing
@@ -1353,7 +1561,7 @@ From `internal/story/grid.go`, `notes.go` and `internal/audioanalysis/melody.go`
       2 slots).
 
       Defaults are the app's `LeadCleanParams`. The bass preset differs only in the floor
-                      (MIDI 28).
+                                  (MIDI 28).
 
 - [x] **`melody.BassPreset() []Option`**: FFT 8192, MIDI 28–60, 30–1200 Hz, 6 harmonics, minimum
       note 0.10 s, onset snap 0.06 s (for use with bass-stem onsets). Currently
@@ -1420,8 +1628,8 @@ cleaned notes plus a `rhythm.Grid`, or beat-level chroma.
       octave-tolerant).
 
       Greedy clustering keeps occurrences non-overlapping. Rotations of the same figure and
-                      shorter motifs mostly covered by longer ones are suppressed. Matches need similarity
-                      ≥ 0.8 and at least 3 occurrences.
+                                  shorter motifs mostly covered by longer ones are suppressed. Matches need similarity
+                                  ≥ 0.8 and at least 3 occurrences.
 
 - [x] **`FindChromaMotifs(chroma, grid, opts...)`**: fallback for material without reliable
       notes. Beat-chroma windows of 8 and 4 beats are grouped under the optimal transposition
@@ -2047,6 +2255,7 @@ Quarter-end success criteria:
 | 0.24    | 2026-10-10 | Claude  | Phase 46 reshape before the first release: added 46.2 (shared primitives), 46.3 (generic CQT with `NNAudio()`/`BasicPitch()` presets, stft-aligned API), 46.4 (Go-only tests, Python fixtures removed) and 46.5 (CQT chroma and melody option for `measure/music`). v0.13.0 is tagged after 46.5.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | 0.25    | 2026-10-11 | Claude  | 46.2–46.5 merged, v0.13.0 release prepared (tag pending); added 46.6 (`cqt.Stepper`, bounded-work CQT for per-step budgets) for v0.13.1.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | 0.26    | 2026-10-12 | Claude  | v0.13.0 tagged on `ed24ea5`; 46.6 merged (#41) and released as v0.14.0, a minor bump because gorelease requires one for the added `cqt.Stepper` API.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| 0.27    | 2026-11-29 | Claude  | Added Phase 41d from a review of the filter designers: odd-order Chebyshev I lowpass/highpass and the Chebyshev I shelf are mathematically wrong, `rippleDB` of the pass Chebyshev designers is not in dB, even-order elliptic passbands sit at [0, +R] dB, `PeakRaw` always falls back to RBJ, and the band designers hard-code the bandwidth level and ripples per family. Proposes a `PeakSpec` parameter model separating order from width and ripple. Correction notes added to Phases 23 and 32.                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 ---
 
