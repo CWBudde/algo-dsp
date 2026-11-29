@@ -34,8 +34,13 @@ type protoSection struct {
 
 // prototype is a normalized analog prototype (WB = 1) together with the
 // normalized frequency x_L at which it crosses the requested width level.
+//
+// centerDB is the prototype's gain at s = 0 (the band centre) in dB. It
+// equals deltaDB unless an even-order rippled plateau is anchored at its
+// extreme, where the centre sits one plateau ripple lower.
 type prototype struct {
 	xL       float64
+	centerDB float64
 	sections []protoSection
 }
 
@@ -111,13 +116,26 @@ func angles(i, n int) (float64, float64) {
 // rippleTops returns the prototype top gain and the plateau ripple bound in
 // dB for a plateau-ripple family. F_N(0) = 0 for odd N, so f0 sits at the top
 // and the bound lies ripple dB below it; for even N |F_N(0)| = 1 puts f0 on the
-// bound, so the top is raised by the ripple and |H(f0)| = G still holds.
+// bound. With the centre anchor the top is then raised by the ripple so that
+// |H(f0)| = G still holds; with the peak anchor the top stays at G and f0
+// sits on the bound below it.
 func rippleTops(p resolvedPeak) (topDB, boundDB float64) {
-	if p.order%2 == 1 {
+	if p.order%2 == 1 || p.anchorPeak {
 		return p.deltaDB, p.deltaDB - p.plateauDB
 	}
 
 	return p.deltaDB + p.plateauDB, p.deltaDB
+}
+
+// rippleCenter returns the gain at f0 for a plateau-ripple family: the top
+// for odd N, the ripple bound for even N.
+func rippleCenter(p resolvedPeak) float64 {
+	topDB, boundDB := rippleTops(p)
+	if p.order%2 == 1 {
+		return topDB
+	}
+
+	return boundDB
 }
 
 // Butterworth: F_N(w) = w^N with ε = 1. Poles on the unit circle, zeros on the
@@ -134,7 +152,7 @@ func butterworthPrototype(p resolvedPeak) prototype {
 	}
 
 	radius := math.Exp(ln10over20 * p.deltaDB / n)
-	proto := prototype{xL: xL}
+	proto := prototype{xL: xL, centerDB: p.deltaDB}
 
 	for i := 1; i <= p.order/2; i++ {
 		si, ci := angles(i, p.order)
@@ -163,7 +181,7 @@ func chebyshev1Prototype(p resolvedPeak) (prototype, error) {
 	}
 
 	n := float64(p.order)
-	proto := prototype{xL: math.Cosh(math.Acosh(math.Max(f, 1)) / n)}
+	proto := prototype{xL: math.Cosh(math.Acosh(math.Max(f, 1)) / n), centerDB: rippleCenter(p)}
 	a := math.Asinh(1/eps) / n
 	b := math.Asinh(db2Lin(topDB)/eps) / n
 
@@ -200,7 +218,7 @@ func chebyshev2Prototype(p resolvedPeak) (prototype, error) {
 	}
 
 	n := float64(p.order)
-	proto := prototype{xL: 1 / math.Cosh(math.Acosh(1/math.Min(f, 1))/n)}
+	proto := prototype{xL: 1 / math.Cosh(math.Acosh(1/math.Min(f, 1))/n), centerDB: p.deltaDB}
 	a := math.Asinh(eps) / n
 	b := math.Asinh(eps/db2Lin(topDB)) / n
 
@@ -326,7 +344,10 @@ func ellipticPrototype(p resolvedPeak) (prototype, error) {
 
 	n := complex(float64(p.order), 0)
 	u := ellipticmath.ACDE(complex(f, 0), k1, ellipticTol) / n
-	proto := prototype{xL: real(ellipticmath.CDE(complex(0, imag(u)), k, ellipticTol))}
+	proto := prototype{
+		xL:       real(ellipticmath.CDE(complex(0, imag(u)), k, ellipticTol)),
+		centerDB: rippleCenter(p),
+	}
 
 	j := complex(0, 1)
 	ju0 := ellipticmath.ASNE(j*complex(db2Lin(topDB)/eps, 0), k1, ellipticTol) / n

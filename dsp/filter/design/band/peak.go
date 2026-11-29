@@ -60,6 +60,25 @@ const (
 	LevelAboveRef
 )
 
+// PlateauAnchor selects which point of a rippled plateau carries GainDB. It
+// only matters for even orders of FamilyChebyshev1 and FamilyElliptic: their
+// prototype has a ripple extremum at FreqHz on the reference side, so the
+// centre gain and the plateau extreme differ by the plateau ripple. Odd orders
+// and the other families have their plateau extreme at FreqHz and behave the
+// same under both anchors.
+type PlateauAnchor uint8
+
+const (
+	// AnchorCenter makes |H(FreqHz)| = GainDB exactly. For even orders the
+	// plateau then lies in [G, G + ripple] dB (boost; mirrored for a cut) and
+	// overshoots GainDB by the plateau ripple. This is the default.
+	AnchorCenter PlateauAnchor = iota
+	// AnchorPeak makes GainDB the extreme of the plateau: the response never
+	// exceeds GainDB (boost; never falls below it for a cut). For even orders
+	// |H(FreqHz)| then sits one plateau ripple short of GainDB.
+	AnchorPeak
+)
+
 // Width specifies the bandwidth of a peak. Exactly one of Q, Octaves and Hz
 // must be set (positive); the other two must be zero.
 //
@@ -91,8 +110,9 @@ type PeakSpec struct {
 	SampleRate float64
 	// FreqHz is the centre frequency, 0 < FreqHz < SampleRate/2.
 	FreqHz float64
-	// GainDB is the peak gain G. |H(FreqHz)| = G exactly, for every family
-	// and order. |GainDB| <= MaxGainDB.
+	// GainDB is the peak gain G. With the default Plateau anchor
+	// |H(FreqHz)| = G exactly, for every family and order; see PlateauAnchor
+	// for the alternative. |GainDB| <= MaxGainDB.
 	GainDB float64
 	// RefGainDB is the reference gain G0 away from the band (normally 0).
 	// |RefGainDB| <= MaxGainDB.
@@ -108,11 +128,15 @@ type PeakSpec struct {
 	// FamilyElliptic in dB. Zero selects DefaultRippleDB. It is clamped to
 	// MaxRippleFraction·|GainDB − RefGainDB|.
 	//
-	// |H(FreqHz)| = G always. For odd N the plateau then lies in
-	// [G − ripple, G] dB (boost; mirrored for a cut); for even N the
-	// prototype has a ripple extremum at FreqHz on the reference side, so the
-	// plateau lies in [G, G + ripple] dB and peaks ripple dB beyond GainDB.
+	// For odd N the plateau lies in [G − ripple, G] dB (boost; mirrored for a
+	// cut). For even N the prototype has a ripple extremum at FreqHz on the
+	// reference side; Plateau decides whether the plateau then lies in
+	// [G, G + ripple] dB (AnchorCenter) or in [G − ripple, G] dB (AnchorPeak).
 	PlateauRippleDB float64
+	// Plateau selects whether GainDB is the gain at FreqHz (AnchorCenter, the
+	// default) or the extreme of the plateau (AnchorPeak). Width levels are
+	// measured relative to GainDB under both anchors.
+	Plateau PlateauAnchor
 	// FloorRippleDB is the floor ripple of FamilyChebyshev2 and
 	// FamilyElliptic in dB: away from the band |H| stays within
 	// [G0, G0 + ripple] dB (boost; mirrored for a cut). Zero selects
@@ -168,7 +192,7 @@ func DesignPeak(s PeakSpec) ([]biquad.Coefficients, error) {
 		return nil, err
 	}
 
-	out := bandpassSections(proto, p.w0, p.tanHalfWidth/proto.xL, p.deltaDB, s.Order)
+	out := bandpassSections(proto, p.w0, p.tanHalfWidth/proto.xL, proto.centerDB, s.Order)
 
 	cut := s.GainDB < s.RefGainDB
 	for i := range out {
@@ -199,6 +223,7 @@ type resolvedPeak struct {
 	levelDB      float64 // width level above the reference, (0, deltaDB)
 	explicit     bool    // level given explicitly (may fall into a ripple band)
 	plateauDB    float64 // effective plateau ripple
+	anchorPeak   bool    // GainDB is the plateau extreme, not the centre gain
 	floorDB      float64 // effective floor ripple
 }
 
@@ -223,7 +248,7 @@ func resolvePeak(s PeakSpec) (resolvedPeak, error) {
 		return p, ErrInvalidParams
 	}
 
-	if s.Order < 1 || s.Order > MaxOrder || s.Family > FamilyElliptic {
+	if s.Order < 1 || s.Order > MaxOrder || s.Family > FamilyElliptic || s.Plateau > AnchorPeak {
 		return p, ErrInvalidParams
 	}
 
@@ -237,6 +262,7 @@ func resolvePeak(s PeakSpec) (resolvedPeak, error) {
 
 	p.family = s.Family
 	p.order = s.Order
+	p.anchorPeak = s.Plateau == AnchorPeak
 	p.w0 = 2 * math.Pi * s.FreqHz / s.SampleRate
 
 	var err error
