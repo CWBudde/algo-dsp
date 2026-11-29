@@ -337,3 +337,36 @@ func TestFamilyString(t *testing.T) {
 		}
 	}
 }
+
+// TestDesignPeak_HighContrastElliptic is the regression test for a floor that
+// came out 12 dB too high: at 96 dB of contrast with a tiny plateau ripple the
+// elliptic zeros need asn(j·w, k1) for w around 1e8.
+func TestDesignPeak_HighContrastElliptic(t *testing.T) {
+	const sampleRate = 48000.0
+
+	for _, ripple := range []float64{1e-6, 1e-3, 0.1} {
+		for _, order := range []int{1, 3, 5} {
+			sections, err := DesignPeak(PeakSpec{
+				SampleRate: sampleRate, FreqHz: 1000, GainDB: 48, RefGainDB: -48,
+				Width: Width{Q: 2}, Family: FamilyElliptic, Order: order,
+				PlateauRippleDB: ripple, FloorRippleDB: 0.1,
+			})
+			if err != nil {
+				t.Fatalf("ripple %g N=%d: %v", ripple, order, err)
+			}
+
+			assertStable(t, sections)
+
+			if db := cascadeMagnitudeDB(sections, 1000, sampleRate); !absEqual(db, 48, 1e-9) {
+				t.Errorf("ripple %g N=%d: centre %.12g dB, want 48", ripple, order, db)
+			}
+
+			// Odd orders reach the reference gain at DC and Nyquist.
+			for _, f := range []float64{1e-3, sampleRate/2 - 1e-3} {
+				if db := cascadeMagnitudeDB(sections, f, sampleRate); !absEqual(db, -48, 1e-6) {
+					t.Errorf("ripple %g N=%d: %.12g dB at %g Hz, want -48", ripple, order, db, f)
+				}
+			}
+		}
+	}
+}
