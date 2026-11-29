@@ -1124,8 +1124,9 @@ Tests first, then fixes in dependency order.
 - [ ] `shelving` API: rename `stopbandDB` to `flatRippleDB`, expose the elliptic shelf-side
       ripple, add explicit NaN/Inf checks and a finite-output check in all four families, balance
       gain across sections.
-- [ ] `band`: implement `PeakSpec`/`DesignPeak` as above. Always return N sections, identity at
-      0 dB, validation before the 0 dB shortcut, orders N ≥ 1 including odd, edge validation
+- [ ] `band`: implement `PeakSpec`/`DesignPeak` as above. Always return N sections; when
+      `GainDB == RefGainDB` return the constant gain `RefGainDB` (identity only when both are
+      0 dB); validation before that flat shortcut, orders N ≥ 1 including odd, edge validation
       `Δw < π`. Keep the existing functions as thin wrappers or remove them with a CHANGELOG entry.
 - [ ] `band` factoring: closed-form section roots for Chebyshev I/II and elliptic via
       `bandQuadraticRoots`, pole-zero pairing from the same branch, symmetric gain split; then
