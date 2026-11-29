@@ -83,8 +83,13 @@ func TestDesignPeak_PlateauAnchorNoEffect(t *testing.T) {
 		family Family
 		order  int
 	}{
-		{FamilyChebyshev1, 3}, {FamilyChebyshev1, 7}, {FamilyElliptic, 5},
-		{FamilyButterworth, 4}, {FamilyButterworth, 5}, {FamilyChebyshev2, 4}, {FamilyChebyshev2, 5},
+		{FamilyChebyshev1, 3},
+		{FamilyChebyshev1, 7},
+		{FamilyElliptic, 5},
+		{FamilyButterworth, 4},
+		{FamilyButterworth, 5},
+		{FamilyChebyshev2, 4},
+		{FamilyChebyshev2, 5},
 	}
 
 	for _, tc := range cases {

@@ -41,7 +41,8 @@ func bandpassSections(proto prototype, w0, wb, deltaDB float64, order int) []biq
 		q1, q2 := bandQuadraticRoots(w0, -rq)
 		gain := math.Exp(logGain) // sqrt of the pair's gain g^(2/N)
 
-		out = append(out,
+		out = append(
+			out,
 			scaledBiquad(monic(q1), monic(p1), u, gain),
 			scaledBiquad(monic(q2), monic(p2), u, gain),
 		)
