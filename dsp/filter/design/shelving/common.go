@@ -15,8 +15,9 @@ const (
 	// MaxOrder is the highest filter order the designers accept.
 	MaxOrder = 32
 
-	// MaxGainDB bounds |gainDB| for every designer.
-	MaxGainDB = 60.0
+	// MaxGainDB bounds |gainDB| for every designer. It covers the largest
+	// step between two adjacent bands of a ±48 dB graphic equalizer.
+	MaxGainDB = 96.0
 
 	// DefaultShelfRippleDB is the shelf-side ripple used by EllipticLowShelf
 	// and EllipticHighShelf.
