@@ -20,7 +20,7 @@ func TestChebyshev1_RippleEnvelope(t *testing.T) {
 				for order := 1; order <= 12; order++ {
 					name := fmt.Sprintf("hp=%v/fc=%g/R=%g/N=%d", hp, fc, ripple, order)
 
-					var sections = mustDesign(Chebyshev1LP(fc, order, ripple, sr))
+					sections := mustDesign(Chebyshev1LP(fc, order, ripple, sr))
 					if hp {
 						sections = mustDesign(Chebyshev1HP(fc, order, ripple, sr))
 					}
