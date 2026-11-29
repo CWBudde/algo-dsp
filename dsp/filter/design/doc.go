@@ -3,8 +3,9 @@
 //
 // The functions in this package produce biquad coefficients consumable by
 // dsp/filter/biquad for runtime processing. It includes both RBJ-style
-// designers (Lowpass, Highpass, Peak, etc.) and Orfanidis-style peaking EQ
-// with prescribed DC/Nyquist gain via functional options on [Peak].
+// designers (Lowpass, Highpass, Peak, etc.) and the Orfanidis peaking EQ
+// with prescribed DC, Nyquist and band-edge gains via functional options on
+// [Peak] or directly via [PeakRaw].
 // [PeakOrfanidisOctaves] designs an octave-bandwidth section with a
 // frequency-dependent Nyquist gain.
 // [GraphicEQ] designs a complete equalizer with complementary transitions,

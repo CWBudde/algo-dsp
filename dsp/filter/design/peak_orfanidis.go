@@ -11,16 +11,27 @@ import (
 // invalid (negative gains, out-of-range frequencies, etc.).
 var ErrInvalidPeakParams = errors.New("design: invalid peaking parameters")
 
-// PeakRaw designs an Orfanidis-style peaking EQ from low-level parameters.
+// PeakRaw designs the second-order peaking EQ with prescribed Nyquist gain of
+// S. J. Orfanidis, "Digital Parametric Equalizer Design with Prescribed
+// Nyquist-Frequency Gain", J. Audio Eng. Soc. 45(6), 1997.
 //
 // Inputs are linear gains and digital rad/sample frequencies:
 //
 //	G0 = DC gain (linear)
 //	G1 = Nyquist gain (linear)
-//	G  = peak gain at center (linear)
-//	GB = gain at band edges (linear) near w0 ± dw/2
+//	G  = gain at the center w0, the extremum of the response (linear)
+//	GB = gain at the two band edges (linear)
 //	w0 = center frequency (rad/sample)
-//	dw = bandwidth (rad/sample)
+//	dw = distance between the band edges (rad/sample)
+//
+// The designed section meets all four conditions exactly: |H| = G0 at DC,
+// G1 at Nyquist, G at w0, and GB at two frequencies exactly dw apart. The band
+// edges are not centered on w0 unless G0 = G1.
+//
+// For a boost (G > G0) the gains must satisfy max(G0, G1) < GB < G, for a cut
+// (G < G0) G < GB < min(G0, G1). Otherwise |H| crosses GB at most once and the
+// band edges do not exist. G = G0 = G1 is the flat response and returns the
+// gain-G section, which is [biquad.Identity] for unity gain.
 //
 // Returns biquad.Coefficients in the DF-II-T sign convention with a0
 // normalized to 1. On error the returned coefficients are [biquad.Identity],
@@ -43,82 +54,158 @@ func PeakRaw(G0, G1, G, GB, w0, dw float64) (biquad.Coefficients, error) {
 		return biquad.Identity(), ErrInvalidPeakParams
 	}
 
-	Omega0 := math.Tan(w0 / 2)
-	if Omega0 == 0 || math.IsNaN(Omega0) || math.IsInf(Omega0, 0) {
+	if G == G0 && G == G1 {
+		return biquad.Coefficients{B0: G}, nil
+	}
+
+	if !peakGainsOrdered(G0, G1, G, GB) {
 		return biquad.Identity(), ErrInvalidPeakParams
 	}
 
-	gb2, g02, g12, g2 := GB*GB, G0*G0, G1*G1, G*G
+	p := newOrfanidisPeak(G0, G1, G, GB)
+	w2 := p.centerSquared(math.Tan(w0 / 2))
 
-	den1 := gb2 - g12
-	den2 := g2 - g02
-	num1 := gb2 - g02
+	// The analog band edges satisfy Ω1·Ω2 = sqrt(F00/F11)·W², and the bilinear
+	// map gives tan((w2−w1)/2) = (Ω2−Ω1)/(1+Ω1·Ω2).
+	warpedWidth := (1 + math.Sqrt(p.edgeToDC/p.edgeToNyquist)*w2) * math.Tan(dw/2)
 
-	num2 := g2 - g12
-	if den1 == 0 || den2 == 0 || num1 == 0 || num2 == 0 {
+	c, ok := p.section(w2, warpedWidth)
+	if !ok {
 		return biquad.Identity(), ErrInvalidPeakParams
 	}
 
-	radicand := (num1 / den1) * (num2 / den2) * (Omega0 * Omega0)
-	if radicand <= 0 || math.IsNaN(radicand) || math.IsInf(radicand, 0) {
-		return biquad.Identity(), ErrInvalidPeakParams
-	}
-
-	DeltaOmega := (1 + math.Sqrt(radicand)) * math.Tan(dw/2)
-	if DeltaOmega <= 0 || math.IsNaN(DeltaOmega) || math.IsInf(DeltaOmega, 0) {
-		return biquad.Identity(), ErrInvalidPeakParams
-	}
-
-	W2 := (num2 / den2) * (Omega0 * Omega0)
-	if W2 <= 0 || math.IsNaN(W2) || math.IsInf(W2, 0) {
-		return biquad.Identity(), ErrInvalidPeakParams
-	}
-
-	q := 1.0
-	if G < 1 {
-		q = -1.0
-	}
-
-	abs := math.Abs
-	C := (DeltaOmega * DeltaOmega * abs(gb2-g12)) - 2*W2*(abs(gb2-G0*G1)-q*(gb2-g02)*(gb2-g12))
-	D := 2 * W2 * (abs(g2-G0*G1) - q*(g2-g02)*(g2-g12))
-
-	denAB := abs(g2 - gb2)
-	if denAB == 0 || (C+D) <= 0 {
-		return biquad.Identity(), ErrInvalidPeakParams
-	}
-
-	A := math.Sqrt((C + D) / denAB)
-
-	B := math.Sqrt((g2*C + gb2*D) / denAB)
-	if math.IsNaN(A) || math.IsInf(A, 0) || math.IsNaN(B) || math.IsInf(B, 0) {
-		return biquad.Identity(), ErrInvalidPeakParams
-	}
-
-	den := 1 + W2 + A
-	if den == 0 || math.IsNaN(den) || math.IsInf(den, 0) {
-		return biquad.Identity(), ErrInvalidPeakParams
-	}
-
-	b0 := (G1 + G0*W2 + B) / den
-	b1 := -2 * (G1 - G0*W2) / den
-	b2 := (G1 + G0*W2 - B) / den
-	a1 := -2 * (1 - W2) / den
-	a2 := (1 + W2 - A) / den
-
-	if hasInvalidFloat(b0, b1, b2, a1, a2) {
-		return biquad.Identity(), ErrInvalidPeakParams
-	}
-
-	return biquad.Coefficients{B0: b0, B1: b1, B2: b2, A1: a1, A2: a2}, nil
+	return c, nil
 }
 
-// PeakCascade builds an N-section cascade approximating a higher-order peaking
-// EQ. Each section uses a reduced per-section gain so that total gain
-// multiplies to the target gain.
+// peakGainsOrdered reports whether the band-edge gain lies strictly between
+// the reference gains (DC and Nyquist) and the peak gain, which is necessary
+// for two band edges to exist.
+func peakGainsOrdered(g0, g1, g, gb float64) bool {
+	if g > g0 {
+		return gb > math.Max(g0, g1) && gb < g
+	}
+
+	return gb < math.Min(g0, g1) && gb > g
+}
+
+// orfanidisPeak holds the squared-gain differences of Orfanidis' peaking
+// design (his G00, G11, F, F00, F11, written as absolute values).
 //
-// When options (WithDCGain, WithNyquistGain, etc.) are supplied, each section
-// uses the Orfanidis algorithm; otherwise the standard RBJ formula is used.
+// [PeakRaw] and [PeakOrfanidisOctaves] share it. The expressions are ordered
+// so that PeakOrfanidisOctaves (G0 = 1) reproduces its reference coefficients
+// bit for bit.
+type orfanidisPeak struct {
+	g0, g1        float64
+	gainSquared   float64 // G²
+	edgeSquared   float64 // GB²
+	peakToEdge    float64 // F   = |G² − GB²|
+	peakToDC      float64 // G00 = |G² − G0²|
+	edgeToDC      float64 // F00 = |GB² − G0²|
+	peakToNyquist float64 // G11 = |G² − G1²|
+	edgeToNyquist float64 // F11 = |GB² − G1²|
+}
+
+func newOrfanidisPeak(g0, g1, g, gb float64) orfanidisPeak {
+	gainSquared := g * g
+	edgeSquared := gb * gb
+	g0Squared := g0 * g0
+	g1Squared := g1 * g1
+
+	return orfanidisPeak{
+		g0:            g0,
+		g1:            g1,
+		gainSquared:   gainSquared,
+		edgeSquared:   edgeSquared,
+		peakToEdge:    math.Abs(gainSquared - edgeSquared),
+		peakToDC:      math.Abs(gainSquared - g0Squared),
+		edgeToDC:      math.Abs(edgeSquared - g0Squared),
+		peakToNyquist: math.Abs(gainSquared - g1Squared),
+		edgeToNyquist: math.Abs(edgeSquared - g1Squared),
+	}
+}
+
+// centerSquared returns W² = sqrt(G11/G00)·tan²(w0/2), the squared analog
+// pole frequency for which |H|² − G² has a double root at w0, so that w0 is
+// the extremum of the response.
+func (p orfanidisPeak) centerSquared(tangent float64) float64 {
+	return math.Sqrt(p.peakToNyquist/p.peakToDC) * tangent * tangent
+}
+
+// section returns the bilinear-transformed section for squared pole frequency
+// w2 and analog bandwidth dw:
+//
+//	C = F11·ΔΩ² − 2·W²·(|GB² − G0·G1| − sqrt(F00·F11))
+//	D = 2·W²·(|G² − G0·G1| − sqrt(G00·G11))
+//	A = sqrt((C + D)/F),  B = sqrt((G²·C + GB²·D)/F)
+//	H(s) = (G1·s² + B·s + G0·W²) / (s² + A·s + W²),  s = (1 − z⁻¹)/(1 + z⁻¹)
+//
+// The second result is false when a radicand is negative (the gains cannot be
+// met) or the section is not finite and stable.
+func (p orfanidisPeak) section(w2, dw float64) (biquad.Coefficients, bool) {
+	c := p.edgeToNyquist*dw*dw -
+		2*w2*(math.Abs(p.edgeSquared-p.g0*p.g1)-math.Sqrt(p.edgeToDC*p.edgeToNyquist))
+	d := 2 * w2 * (math.Abs(p.gainSquared-p.g0*p.g1) - math.Sqrt(p.peakToDC*p.peakToNyquist))
+
+	// Negative radicands mean the requested peak gain cannot be met; taking
+	// their magnitude would silently design a section with the wrong gain.
+	poleRadicand := (c + d) / p.peakToEdge
+	zeroRadicand := (p.gainSquared*c + p.edgeSquared*d) / p.peakToEdge
+
+	if !(poleRadicand >= 0 && zeroRadicand >= 0) || hasInvalidFloat(poleRadicand, zeroRadicand) {
+		return biquad.Identity(), false
+	}
+
+	a := math.Sqrt(poleRadicand)
+	b := math.Sqrt(zeroRadicand)
+
+	coefficients, ok := normalizeBiquadOK(
+		p.g1+p.g0*w2+b,
+		-2*(p.g1-p.g0*w2),
+		p.g1+p.g0*w2-b,
+		1+w2+a,
+		-2*(1-w2),
+		1+w2-a,
+	)
+	if !ok || !polesInsideUnitCircle(coefficients) {
+		return biquad.Identity(), false
+	}
+
+	return coefficients, true
+}
+
+// analogNyquistGain returns the gain at Nyquist (Ω = π) of the analog
+// second-order peak with DC gain g0, peak gain g at w0 and gain gb at two
+// band edges dw apart (all frequencies in rad/sample):
+//
+//	G1² = (G0²·(w0² − π²)² + G²·F00·π²·dw²/F) / ((w0² − π²)² + F00·π²·dw²/F)
+func analogNyquistGain(g0, g, gb, w0, dw float64) float64 {
+	const piSquared = math.Pi * math.Pi
+
+	gainSquared := g * g
+	edgeSquared := gb * gb
+	peakToEdge := math.Abs(gainSquared - edgeSquared)
+	edgeToDC := math.Abs(edgeSquared - g0*g0)
+
+	nyquistDistance := w0*w0 - piSquared
+	nyquistDistanceSquared := nyquistDistance * nyquistDistance
+	correction := edgeToDC * piSquared * dw * dw / peakToEdge
+
+	return math.Sqrt((g0*g0*nyquistDistanceSquared + gainSquared*correction) /
+		(nyquistDistanceSquared + correction))
+}
+
+// PeakCascade returns sections identical second-order peaks in series, each
+// with gain G^(1/sections) at f0, so that the cascade has gain G at f0.
+//
+// It is not a higher-order peaking design: every section has the same center
+// and Q, so the cascade's skirts are no steeper than one section's and its
+// shape is that section's response raised to the power sections. The
+// bandwidth at a given level therefore depends on the number of sections.
+// For genuine higher-order peaks with steeper skirts, use design/band.
+//
+// Each section is designed by [Peak] with the given options: the RBJ formula
+// without options, the Orfanidis design with them. If any section cannot be
+// designed, PeakCascade returns [ErrInvalidPeakParams].
 func PeakCascade(sampleRate, f0Hz, Q, gainDB float64, sections int, opts ...PeakOption) ([]biquad.Coefficients, error) {
 	if sections <= 0 {
 		return nil, ErrInvalidPeakParams
@@ -149,27 +236,28 @@ func PeakCascade(sampleRate, f0Hz, Q, gainDB float64, sections int, opts ...Peak
 	return out, nil
 }
 
-// peakOrfanidisFromAudio maps audio-style parameters to the Orfanidis
-// algorithm. The second result is false if the constraints cannot be met, in
-// which case the coefficients are the pass-through section.
+// peakOrfanidisFromAudio maps audio-style parameters to [PeakRaw]: gainDB is
+// the absolute gain at freq, and Q is converted to the band-edge distance with
+// the RBJ octave-bandwidth relation. The second result is false if the
+// constraints cannot be met, in which case the coefficients are the
+// pass-through section.
 func peakOrfanidisFromAudio(freq, gainDB, q, sampleRate float64, cfg peakConfig) (biquad.Coefficients, bool) {
-	w0 := 2 * math.Pi * freq / sampleRate
+	w0, ok := normalizedW0(freq, sampleRate)
+	if !ok {
+		return biquad.Identity(), false
+	}
+
+	q = normalizedQ(q)
 
 	G0 := 1.0
 	if cfg.hasDCGain {
 		G0 = cfg.dcGain
 	}
 
-	G1 := 1.0
-	if cfg.hasNyqGain {
-		G1 = cfg.nyquistGain
-	}
+	G := math.Pow(10, gainDB/20.0)
 
-	// Orfanidis uses inverted dB mapping for the peak gain.
-	G := math.Pow(10, -gainDB/20.0)
-
-	// GB is the gain at the band edges near w0 ± dw/2.
-	GB := math.Pow(10, -gainDB/40.0) // default: half-gain
+	// Default band edges at the dB midpoint between reference and peak.
+	GB := math.Sqrt(G0 * G)
 	if cfg.hasBEGain {
 		GB = cfg.bandEdgeGain
 	}
@@ -179,54 +267,39 @@ func peakOrfanidisFromAudio(freq, gainDB, q, sampleRate float64, cfg peakConfig)
 		return biquad.Identity(), false
 	}
 
+	var G1 float64
+
+	switch cfg.nyquist {
+	case nyquistFixed:
+		G1 = cfg.nyquistGain
+	case nyquistAnalog:
+		G1 = analogNyquistGain(G0, G, GB, w0, dw)
+	default:
+		G1 = 1
+	}
+
 	c, err := PeakRaw(G0, G1, G, GB, w0, dw)
 	if err != nil {
 		return biquad.Identity(), false
 	}
 
-	// Validate that the designed filter hits the requested center gain.
-	want := math.Pow(10, gainDB/20.0)
-
-	gotSq := c.MagnitudeSquared(freq, sampleRate)
-	if gotSq > 0 && !math.IsNaN(gotSq) && !math.IsInf(gotSq, 0) {
-		got := math.Sqrt(gotSq)
-		if closeRel(got, want, 1e-2) {
-			return c, true
-		}
-	}
-
-	return biquad.Identity(), false
+	return c, true
 }
 
 // peakWithOpts routes to either the Orfanidis or the RBJ algorithm based on
-// whether options were supplied. If the Orfanidis path fails, it falls back
-// to the RBJ formula.
+// whether options were supplied. An Orfanidis specification that cannot be met
+// is reported as undesignable; it never falls back to the RBJ formula, which
+// would silently ignore the options.
 //
-// The second result reports whether a filter could be designed at all. It is
-// false only when the RBJ fallback is also undesignable, in which case the
-// coefficients are the pass-through section.
+// The second result reports whether a filter could be designed. When it is
+// false the coefficients are the pass-through section.
 func peakWithOpts(freq, gainDB, q, sampleRate float64, opts []PeakOption) (biquad.Coefficients, bool) {
 	cfg := applyPeakOpts(opts)
-	useOrfanidis := cfg.hasDCGain || cfg.hasNyqGain || cfg.hasBEGain
-
-	if useOrfanidis {
-		if c, ok := peakOrfanidisFromAudio(freq, gainDB, q, sampleRate, cfg); ok {
-			return c, true
-		}
-		// Fall back to RBJ.
+	if cfg.orfanidis {
+		return peakOrfanidisFromAudio(freq, gainDB, q, sampleRate, cfg)
 	}
 
 	return peakRBJ(freq, gainDB, q, sampleRate)
-}
-
-func closeRel(got, want, rel float64) bool {
-	if want == 0 {
-		return got == 0
-	}
-
-	d := math.Abs(got - want)
-
-	return d <= rel*math.Abs(want)
 }
 
 func hasInvalidFloat(vals ...float64) bool {
