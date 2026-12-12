@@ -2,6 +2,7 @@
 //
 // Included processors:
 //   - StereoWidener: Mid/side stereo image widening and narrowing.
+//   - VirtualSurround: Band-limited stereo widening with diffuse early reflections.
 //   - StereoPanner: Equal-power, linear or compromise panning and stereo
 //     balance, with an optional auto-pan LFO.
 //   - HaasDelay: Short single-channel delay for precedence-based stereo widening.
