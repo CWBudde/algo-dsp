@@ -149,6 +149,62 @@ func TestParametricBandImpulseMatchesResponse(t *testing.T) {
 	}
 }
 
+// Higher-order peaks honour Q exactly: the midpoint width equals the RBJ
+// order-2 width for every order, nothing is clamped, and +3 dB designs.
+func TestParametricBandPeakHonoursQ(t *testing.T) {
+	const sr, f0 = 48000.0, 1000.0
+
+	midpointEdge := func(sections []biquad.Coefficients, gain float64, up bool) float64 {
+		chain := biquad.NewChain(sections)
+		lo, hi := f0, sr/2*(1-1e-12)
+
+		if !up {
+			hi = 1e-9
+		}
+
+		for range 200 {
+			mid := 0.5 * (lo + hi)
+			if math.Abs(chain.MagnitudeDB(mid, sr)) > math.Abs(gain)/2 {
+				lo = mid
+			} else {
+				hi = mid
+			}
+		}
+
+		return lo
+	}
+
+	for _, gain := range []float64{-12, 3, 12} {
+		for _, q := range []float64{0.2, 0.3, 0.5, 2, 8} {
+			ref, err := ParametricBand(sr, f0, gain, q, "peak", 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want := midpointEdge(ref, gain, true) - midpointEdge(ref, gain, false)
+
+			for _, order := range []int{4, 8, 12} {
+				sections, err := ParametricBand(sr, f0, gain, q, "peak", order)
+				if err != nil {
+					t.Fatalf("gain %g Q %g order %d: %v", gain, q, order, err)
+				}
+
+				got := midpointEdge(sections, gain, true) - midpointEdge(sections, gain, false)
+				if math.Abs(got-want) > 1e-6*want {
+					t.Errorf("gain %g Q %g order %d: midpoint width %.9g Hz, order 2 has %.9g Hz", gain, q, order, got, want)
+				}
+			}
+		}
+	}
+
+	low, _ := ParametricBand(sr, f0, 12, 0.3, "peak", 4)
+	high, _ := ParametricBand(sr, f0, 12, 0.5, "peak", 4)
+
+	if low[0] == high[0] {
+		t.Error("Q 0.3 and Q 0.5 give identical coefficients")
+	}
+}
+
 func TestParametricBandInvalidInputs(t *testing.T) {
 	for _, tc := range []struct {
 		rate, hz, gain, q float64

@@ -60,8 +60,14 @@ func ExampleEllipticHighShelf() {
 		panic(err)
 	}
 
+	// Roundoff at unity gain can otherwise print as -0.00 dB.
+	dc := magnitudeDB(sections, 0, 48000)
+	if math.Abs(dc) < 0.005 {
+		dc = 0
+	}
+
 	fmt.Printf("sections: %d\n", len(sections))
-	fmt.Printf("DC:       %.2f dB\n", magnitudeDB(sections, 0, 48000))
+	fmt.Printf("DC:       %.2f dB\n", dc)
 	fmt.Printf("Nyquist:  %.2f dB\n", magnitudeDB(sections, 24000, 48000))
 	// Output:
 	// sections: 3
