@@ -4,6 +4,31 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [v0.15.0] - 2026-12-12
+
+### Added
+
+- `dsp/effects/spatial.NewVirtualSurround(sampleRate)` widens the stereo
+  difference signal with diffuse early reflections. Use `SetAmount(0..1)`
+  and `ProcessSample(left, right)`. Changes ramp over 5 ms.
+- Since the last published tag (v0.13.0), this release also includes the
+  CQT stepper described below, streaming 2× allpass resampling, queued
+  convolution updates, and DAV filter, dynamics and effects primitives.
+
+### Breaking changes
+
+- The Butterworth, Bessel, Chebyshev I/II, elliptic and Linkwitz-Riley
+  cascade designers in `dsp/filter/design` and its `pass` package now
+  return `([]biquad.Coefficients, error)` instead of `[]biquad.Coefficients`.
+  Change `c := pass.ButterworthLP(f, n, fs)` to
+  `c, err := pass.ButterworthLP(f, n, fs)` and handle invalid designs.
+  Section ordering and normalization have changed. Convert legacy
+  Chebyshev I pole factors r to 10 log10(1 + 1/r²) dB and Chebyshev II
+  factors r to 10 log10(1 + r²) dB.
+- Shelving filters now place the cutoff at half the gain in dB. Remove
+  any external cutoff compensation. Elliptic shelves take flat-side
+  ripple in dB. The maximum absolute gain is 96 dB.
+
 ## [v0.14.0] - 2026-10-12
 
 ### Added
