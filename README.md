@@ -65,10 +65,11 @@ func main() {
 | `measure/music/rhythm`    | Novelty, autocorrelation tempo estimate with optional prior, beat phase and grid, downbeat                                                                                            |
 | `measure/music/melody`    | Predominant pitch (harmonic-sum salience on the STFT or a CQT), voicing, 12-bin chroma, note segmentation with onset snapping                                                         |
 | `measure/music/chroma`    | CQT chroma with tuning reference and frame normalization, frame-range profiles for key estimation, beat pooling for chroma motifs                                                     |
-| `measure/music/align`     | Alignment of a mix against the sum of separated parts: correlation, best lag, residual                                                                                                |
+| `measure/music/align`     | Alignment of a mix against the sum of separated parts: correlation, best lag, residual, fitted fractional delays and gains per part                                                   |
 | `measure/music/harmony`   | Krumhansl–Kessler key estimation, RMS-weighted chroma windows, template chord recognition with Viterbi smoothing                                                                      |
 | `measure/music/structure` | Weighted feature blocks, cosine self-similarity, Foote novelty, boundary peaks, A/A′/B phrase labels                                                                                  |
 | `measure/music/motif`     | Transposition-invariant motif discovery on notes and beat chroma, salience ranking, leitmotif pick                                                                                    |
+| `measure/partials`        | Stretched partial series of stiff strings, robust tuning and inharmonicity estimates, complex demodulation of single partials                                                         |
 
 ### Offline integrated loudness
 
@@ -121,6 +122,7 @@ compatibility; its `Peaks` method measures sample peaks, not true peaks.
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `stats/time`      | Single-pass time-domain statistics (DC, RMS, peak, crest factor, energy, power, zero crossings, variance, skewness, kurtosis) with streaming incremental mode. Zero allocations |
 | `stats/frequency` | Spectral descriptors: centroid, spread, flatness (Wiener entropy), rolloff, 3dB bandwidth. Works with magnitude or complex spectrum input. Zero allocations                     |
+| `stats/smooth`    | Whittaker smoothing of regularly spaced data with missing values, section breaks and optional Huber weights                                                                     |
 
 ## Features
 

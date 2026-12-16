@@ -19,4 +19,8 @@
 // a decoded render with its source) and report the lag found by a coarse
 // strided search plus a fine search around it, the normalized correlation
 // and the gain in dB at that lag.
+//
+// [FitParts] goes the other way and estimates how isolated parts, such as the
+// notes of a chord, sit in a mix: a fractional delay and a nonnegative gain
+// per part. [DelayFitter] solves the same problem for a single part.
 package align

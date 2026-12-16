@@ -4,6 +4,28 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [v0.16.0] - 2026-12-16
+
+### Added
+
+- `dsp/interp`: `NewPCHIP` and `NewNaturalSpline` build a `Curve` through
+  irregularly spaced knots, for control curves such as velocity laws.
+- `stats/smooth`: Whittaker smoothing with first- or second-difference
+  penalties, missing values and section breaks, plus a robust Huber variant.
+- `measure/music/align`: `FitParts` and `DelayFitter` estimate fractional
+  delays and nonnegative gains of isolated parts, such as the notes of a
+  chord, in a mix. `Shift` applies a fractional delay without wrapping.
+- `measure/partials`: stretched partial series, robust tuning and
+  inharmonicity estimates from a spectrum, and complex demodulation.
+- `dsp/filter/design/band`: `DesignPeak` and `PeakSpec` support independent
+  order, bandwidth, plateau ripple and floor ripple.
+
+### Breaking changes
+
+- The existing band designers retain their signatures but change width,
+  gain and order behavior and validate inputs more strictly. Higher-order
+  `design.ParametricBand` peaks now use Q at the gain midpoint.
+
 ## [v0.15.0] - 2026-12-12
 
 ### Added
