@@ -19,6 +19,15 @@ All notable changes to this project are documented in this file.
   `Reconstruct` returns `W·H`, and `ReconstructComponents` returns one model
   per component in the layout `SoftMasks` expects. No sparsity or smoothness
   penalties and no convolutive model.
+- `dsp/signal`: original velvet noise (Karjalainen & Järveläinen 2007, as
+  defined by Välimäki et al. 2017), one ±1 pulse per grid period
+  `Td = fs/density`. `(*Generator).VelvetNoise` returns the dense sequence of
+  0 and ±amplitude samples. `(*Generator).VelvetNoisePulses` returns the
+  sparse form, a `VelvetPulses` with the pulse `Positions`, `Signs` (±1) and
+  `Length`; `VelvetPulses.Dense` scatters it into zeros. Convolution with
+  velvet noise is a sum of `len(Positions)` signed, delayed copies, so the
+  sparse form is the one to filter with. A sequence holds `floor(samples/Td)`
+  pulses; a trailing partial grid period stays silent.
 
 ## [v0.16.0] - 2026-12-16
 
