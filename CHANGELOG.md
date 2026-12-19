@@ -28,6 +28,23 @@ All notable changes to this project are documented in this file.
   velvet noise is a sum of `len(Positions)` signed, delayed copies, so the
   sparse form is the one to filter with. A sequence holds `floor(samples/Td)`
   pulses; a trailing partial grid period stays silent.
+- `dsp/cepstrum`: real and complex cepstrum of real signals on a fixed, even
+  FFT size. `New` returns a `Transform` that owns its FFT plan and does not
+  allocate per call. `Real`, `RealFromMagnitude` and `RealFromPower` compute
+  the real cepstrum, `MagnitudeFromReal` inverts it. `Complex` unwraps the
+  phase and returns the removed sign and delay as a `LinearPhase`;
+  `InverseComplex` restores the signal. `FoldMinimumPhase` and
+  `(*Transform).MinimumPhase` give the minimum-phase sequence with a given
+  magnitude. Magnitudes are floored relative to the spectral peak
+  (`WithFloor`, default −240 dB); a silent block is an error.
+- `dsp/lpc`: `LevinsonDurbin` (and the allocation-free `LevinsonDurbinInto`)
+  solve the normal equations from autocorrelation lags and return predictor,
+  reflection coefficients and prediction-error power. `Autocorrelation` is
+  the biased estimate, `Analyze` the autocorrelation-method LPC of a block.
+  `Residual` applies the prediction-error filter and `Synthesize` the
+  all-pole filter that inverts it. `ReflectionToPredictor` and
+  `PredictorToReflection` convert between the two forms. The convention is
+  `A(z) = 1 + Σ a_k z^-k` throughout.
 
 ## [v0.16.0] - 2026-12-16
 
