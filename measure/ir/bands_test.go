@@ -121,6 +121,49 @@ func TestAnalyzeBandsPerBandDecay(t *testing.T) {
 	}
 }
 
+// AnalyzeBands must give exactly the results of filtering the whole IR with
+// the bank's ProcessBlock and analysing each band output with the public
+// functions, whatever the order in which it filters internally.
+func TestAnalyzeBandsMatchesPerBandAnalysis(t *testing.T) {
+	t.Parallel()
+
+	const fs = 48000.0
+
+	h := makeBandDecay(fs, 2.0, []float64{250, 1000, 4000}, []float64{1.2, 0.8, 0.4}, 5)
+	b := bank.Octave(1, fs, bank.WithFrequencyRange(200, 5000))
+	a := NewAnalyzer(fs)
+
+	got, err := a.AnalyzeBands(h, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b.Reset()
+	outputs := b.ProcessBlock(h)
+	b.Reset()
+
+	if len(got) != len(outputs) {
+		t.Fatalf("got %d bands, want %d", len(got), len(outputs))
+	}
+
+	for i, sig := range outputs {
+		m, err := a.Analyze(sig)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		decay, lundeby, decayErr := a.CompensatedDecayTimes(sig)
+		if decayErr != nil {
+			decay, lundeby = DecayTimes{}, LundebyResult{}
+		}
+
+		if got[i].Metrics != m || got[i].Decay != decay || got[i].Lundeby != lundeby || !errors.Is(got[i].DecayErr, decayErr) {
+			t.Errorf("band %d: AnalyzeBands = %+v, want Metrics %+v Decay %+v Lundeby %+v DecayErr %v",
+				i, got[i], m, decay, lundeby, decayErr)
+		}
+	}
+}
+
 func TestAnalyzeBandsErrors(t *testing.T) {
 	t.Parallel()
 

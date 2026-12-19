@@ -204,8 +204,22 @@ func applyDecayOptions(opts []DecayOption) decayConfig {
 // above its end point, i.e. at least 15 dB above the noise (this package's
 // choice, to reject interval-to-interval fluctuations of the noise); a
 // refinement step that fails this keeps the previous estimate as above.
-// If the IR ends in digital silence (zero noise power), the crossover is the
-// sample after the last non-zero sample and NoisePower is 0.
+//
+// Trailing zeros: if the last 10 % of the IR is exactly zero, the procedure
+// is first run on the IR up to its last non-zero sample. If that succeeds
+// and the crossover plus the 10 dB of further decay of step 6 lie before the
+// last 10 % of that non-zero part, the part ends in a noise plateau and the
+// zeros are padding: that result is returned, identical to the result for
+// the IR without the zeros. Otherwise the decay itself ends in digital
+// silence (a decaying tail has no plateau, so its crossover falls inside its
+// own last 10 %): the crossover is the sample after the last non-zero
+// sample, NoisePower is 0, and the slope is fitted from the loudest interval
+// to the end of the non-zero part. For that fit the interval is shortened to
+// half the non-zero part if needed, so that a decay shorter than two
+// intervals is still fitted, and each interval is weighted by its number of
+// samples, so that a partial last interval (one non-zero sample of a sparse
+// tail, say) does not count as much as a whole one. This rule is this
+// package's choice.
 //
 // Returns [ErrNoDecay] if the loudest averaging interval of the preliminary
 // estimate is less than 15 dB above the noise or the level does not then
@@ -241,15 +255,22 @@ func (a *Analyzer) lundeby(ir []float64, cfg decayConfig) (LundebyResult, error)
 		return LundebyResult{}, ErrNoEnergy
 	}
 
-	tailStart := min(int(math.Round((1-lundebyTailFraction)*float64(n))), n-1)
+	tailStart := tailStartIndex(n)
 	noise := mean(energy[tailStart:])
 
 	if noise <= 0 {
+		// The last sample of ir[:active] is non-zero, so this recursion
+		// takes the noise path and does not come back here.
+		active := lastNonZero + 1
+		if res, err := a.lundeby(ir[:active], cfg); err == nil && endsInNoisePlateau(res, active, fs) {
+			return res, nil
+		}
+
 		return a.silentTailDecay(energy, lastNonZero, cfg)
 	}
 
 	// Preliminary estimate (steps 1–4).
-	blockLen := max(1, int(math.Round(cfg.window*fs)))
+	blockLen := max(1, secondsToSamples(cfg.window, fs, n))
 	times, levels := blockEnvelope(energy, blockLen, fs)
 	noiseDB := 10 * math.Log10(noise)
 
@@ -279,10 +300,10 @@ func (a *Analyzer) lundeby(ir []float64, cfg decayConfig) (LundebyResult, error)
 	// Refinement (steps 5–8).
 	for it := 1; it <= cfg.maxIterations; it++ {
 		decay10 := 10 / -slope // seconds per 10 dB of decay
-		blockLen = clampInt(int(math.Round(fs*decay10/float64(cfg.intervalsPer10dB))), 1, n)
+		blockLen = max(1, clampSamples(fs*decay10/float64(cfg.intervalsPer10dB), n))
 		times, levels = blockEnvelope(energy, blockLen, fs)
 
-		noiseStart := min(int(math.Round((tc+lundebyNoiseDecayDB/-slope)*fs)), tailStart)
+		noiseStart := clampSamples((tc+lundebyNoiseDecayDB/-slope)*fs, tailStart)
 
 		newNoise := mean(energy[max(0, noiseStart):])
 		if newNoise <= 0 {
@@ -329,17 +350,39 @@ func (a *Analyzer) lundeby(ir []float64, cfg decayConfig) (LundebyResult, error)
 	return res, nil
 }
 
-// silentTailDecay handles an IR whose last 10 % is exactly zero: there is no
-// noise to estimate, the crossover is the end of the non-zero part, and the
-// slope is fitted from the maximum to that end.
+// endsInNoisePlateau reports whether a result of the noise path on the
+// non-zero part of an IR (length active) found a noise plateau: the
+// crossover plus lundebyNoiseDecayDB of further decay, where step 6 starts
+// averaging the noise, lies before the last lundebyTailFraction of the part.
+// For a decay cut off while still decaying, the "noise" is the mean of its
+// own last interval, which lies below the level at the start of that
+// interval, so the crossover falls inside it and this is false.
+func endsInNoisePlateau(res LundebyResult, active int, fs float64) bool {
+	return res.CrossoverTime+lundebyNoiseDecayDB/-res.DecaySlope <= float64(tailStartIndex(active))/fs
+}
+
+// silentTailDecay handles an IR whose decay ends in digital silence: there is
+// no noise to estimate, the crossover is the end of the non-zero part, and
+// the slope is fitted from the maximum to that end.
 func (a *Analyzer) silentTailDecay(energy []float64, lastNonZero int, cfg decayConfig) (LundebyResult, error) {
 	fs := a.SampleRate
 	active := energy[:lastNonZero+1]
-	blockLen := max(1, int(math.Round(cfg.window*fs)))
+	// At least two intervals, so that a decay shorter than two default
+	// intervals is still fitted.
+	blockLen := max(1, min(secondsToSamples(cfg.window, fs, len(active)), len(active)/2))
 	times, levels := blockEnvelope(active, blockLen, fs)
+
+	// Each interval level is a mean over its samples; the partial last one
+	// has fewer and is weighted accordingly, so that a sparse tail whose last
+	// non-zero sample opens a new interval does not dominate the fit.
+	weights := make([]float64, len(levels))
+	for k := range weights {
+		weights[k] = float64(min(blockLen, len(active)-k*blockLen))
+	}
+
 	iMax := argMax(levels)
 
-	slope, intercept, ok := lineFit(times[iMax:], levels[iMax:])
+	slope, intercept, ok := weightedLineFit(times[iMax:], levels[iMax:], weights[iMax:])
 	if !ok || slope >= 0 {
 		return LundebyResult{}, ErrNoDecay
 	}
@@ -500,6 +543,25 @@ func (a *Analyzer) decayTimes(curve []float64, res LundebyResult, peak int) Deca
 	return dt
 }
 
+// tailStartIndex is the first sample of the last lundebyTailFraction of an IR
+// of n samples, where the noise is averaged at least.
+func tailStartIndex(n int) int {
+	return min(int(math.Round((1-lundebyTailFraction)*float64(n))), n-1)
+}
+
+// secondsToSamples converts a duration to a sample count in [0, maxSamples]
+// (see clampSamples).
+func secondsToSamples(seconds, fs float64, maxSamples int) int {
+	return clampSamples(seconds*fs, maxSamples)
+}
+
+// clampSamples rounds a sample count to an int in [0, maxSamples], clamping
+// in floating point first so that huge or infinite counts do not overflow
+// the int conversion.
+func clampSamples(x float64, maxSamples int) int {
+	return int(math.Round(math.Min(math.Max(x, 0), float64(maxSamples))))
+}
+
 // blockEnvelope averages energy in non-overlapping blocks of blockLen
 // samples (the last block may be shorter) and returns the block centre times
 // in seconds and the block levels in dB.
@@ -548,6 +610,33 @@ func lineFit(x, y []float64) (float64, float64, bool) {
 	slope := (n*sxy - sx*sy) / den
 
 	return slope, (sy - slope*sx) / n, true
+}
+
+// weightedLineFit returns the weighted least-squares line
+// y = slope·x + intercept, minimising Σ w·(y − slope·x − intercept)².
+func weightedLineFit(x, y, w []float64) (float64, float64, bool) {
+	if len(x) < 2 {
+		return 0, 0, false
+	}
+
+	var sw, sx, sy, sxx, sxy float64
+
+	for i := range x {
+		sw += w[i]
+		sx += w[i] * x[i]
+		sy += w[i] * y[i]
+		sxx += w[i] * x[i] * x[i]
+		sxy += w[i] * x[i] * y[i]
+	}
+
+	den := sw*sxx - sx*sx
+	if den == 0 {
+		return 0, 0, false
+	}
+
+	slope := (sw*sxy - sx*sy) / den
+
+	return slope, (sy - slope*sx) / sw, true
 }
 
 func mean(x []float64) float64 {
