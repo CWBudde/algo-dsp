@@ -520,3 +520,102 @@ func ExampleMinimumStatistics() {
 	fmt.Println(noise[1] > 2 && noise[1] < 8)
 	// Output: true
 }
+
+// TestMinimumStatisticsScaleInvariant checks that scaling the input by a power
+// of two scales the estimate by the same factor, near both ends of the
+// accepted range. Input powers lie in [0.6, 0.99), so that at 2^512 every
+// power has a finite square while σ̂²_N ≈ 1.06e154 exceeds sqrt(MaxFloat64/2).
+func TestMinimumStatisticsScaleInvariant(t *testing.T) {
+	const bins = 9
+
+	rng := rand.New(rand.NewPCG(3, 4))
+
+	frames := make([][]float64, 1500)
+	for f := range frames {
+		frames[f] = make([]float64, bins)
+		for k := range frames[f] {
+			frames[f][k] = 0.6 + 0.39*rng.Float64()
+		}
+	}
+
+	cfg := MinimumStatisticsConfig{Bins: bins, HopSeconds: 0.016}
+	ref := minStatRun(t, cfg, frames)
+
+	for _, exp := range []int{-480, 480, 512} {
+		scale := math.Ldexp(1, exp)
+
+		scaled := make([][]float64, len(frames))
+		for f, frame := range frames {
+			scaled[f] = make([]float64, bins)
+			for k, y := range frame {
+				scaled[f][k] = y * scale
+			}
+		}
+
+		got := minStatRun(t, cfg, scaled)
+		for f := range got {
+			for k, v := range got[f] {
+				if want := ref[f][k] * scale; math.Abs(v-want) > 1e-12*want {
+					t.Fatalf("scale 2^%d, frame %d bin %d: %g, want %g", exp, f, k, v, want)
+				}
+			}
+		}
+	}
+}
+
+// TestMinimumStatisticsTracksStepsLongHops repeats the rise of
+// TestMinimumStatisticsTracksSteps at 32 and 64 ms hops (50 % overlap). With
+// the cap of α_min fixed at 0.3 the rise stays within about the search window
+// in seconds; a cap converted like a time constant (0.09 at 32 ms, 0.0081 at
+// 64 ms) needed 3.3 s and 9.3 s to reach 70 % on this input.
+func TestMinimumStatisticsTracksStepsLongHops(t *testing.T) {
+	const (
+		low, high = 1.0, 10.0 // 10 dB step
+		upAt      = 15.0      // seconds
+		downAt    = 30.0
+	)
+
+	gain := func(i int) float64 {
+		s := float64(i) / minStatTestRate
+		if s >= upAt && s < downAt {
+			return math.Sqrt(high)
+		}
+
+		return math.Sqrt(low)
+	}
+
+	for _, hop := range []int{256, 512} {
+		t.Run(fmt.Sprintf("R%d", hop), func(t *testing.T) {
+			frames := minStatPeriodograms(t, 41, 2*hop, hop, 45, gain)
+			cfg := MinimumStatisticsConfig{Bins: hop + 1, HopSeconds: float64(hop) / minStatTestRate}
+			est := minStatRun(t, cfg, frames)
+
+			frameAt := func(seconds float64) int { return int(seconds / cfg.HopSeconds) }
+			v := int(math.Round(minStatWindow / cfg.HopSeconds / minStatSubwindows))
+			d := minStatSubwindows * v
+
+			up := frameAt(upAt)
+			rise := -1
+
+			for f := up; f < frameAt(downAt); f++ {
+				if interiorMean(est[f]) > 0.7*high {
+					rise = f - up
+
+					break
+				}
+			}
+
+			t.Logf("rise to 70 %% after %d frames = %.2f s (D+V = %d)", rise, float64(rise)*cfg.HopSeconds, d+v)
+
+			if rise < 0 || rise > d+2*v {
+				t.Fatalf("rise took %d frames, want ≤ D+2V = %d", rise, d+2*v)
+			}
+
+			for f := up + d + 2*v; f < frameAt(downAt); f++ {
+				if m := interiorMean(est[f]); m < 0.7*high || m > 1.5*high {
+					t.Fatalf("frame %d after the rise: %.3f, want within [0.7, 1.5]·%g", f-up, m/high, high)
+				}
+			}
+		})
+	}
+}
