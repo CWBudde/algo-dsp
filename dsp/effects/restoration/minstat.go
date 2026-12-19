@@ -66,8 +66,9 @@ type MinimumStatisticsConfig struct {
 	// the longest stretch without a noise-only pause.
 	WindowSeconds float64
 	// Subwindows is U, the number of subwindows the search window is split
-	// into (Sec. VI). Zero selects 8. Each subwindow must hold at least two
-	// frames.
+	// into (Sec. VI). Zero selects 8. Each subwindow must hold at least three
+	// frames, V = round(WindowSeconds/(Subwindows·HopSeconds)) ≥ 3: Fig. 5
+	// updates the estimate only in the inner frames of a subwindow.
 	Subwindows int
 	// MinSmoothing is the lower limit α_min of the smoothing parameter
 	// (Sec. III-B, (12)), in (0, 0.3^(HopSeconds/16 ms)]. Zero selects the
@@ -151,10 +152,13 @@ func NewMinimumStatistics(cfg MinimumStatisticsConfig) (*MinimumStatistics, erro
 	}
 
 	// Sec. VI: D = U·V frames. V is rounded so that D is closest to the
-	// requested window.
+	// requested window. Fig. 5 assigns σ̂²_N only in frames with
+	// 1 < subwc < V, so V ≥ 3 is needed for the estimate to move at all
+	// (and for a subwindow to have an inner frame that can hold a local
+	// minimum, Sec. VI).
 	v := int(math.Round(window / cfg.HopSeconds / float64(u)))
-	if v < 2 || v > 1<<16 {
-		return nil, fmt.Errorf("restoration.minstat: search window gives %d frames per subwindow, need at least 2", v)
+	if v < 3 || v > 1<<16 {
+		return nil, fmt.Errorf("restoration.minstat: search window gives %d frames per subwindow, need at least 3", v)
 	}
 
 	d := u * v
