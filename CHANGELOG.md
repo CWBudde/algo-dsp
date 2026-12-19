@@ -58,8 +58,11 @@ All notable changes to this project are documented in this file.
   for a given direct-sound window (`DefaultDRRWindowMs` = 2.5).
   `(*Analyzer).AnalyzeBands` runs the plain metrics and the compensated
   decay times per band of a `dsp/filter/bank` filter bank; the band filters
-  are causal, so short decay times in narrow low bands read long. The
-  existing metrics are unchanged.
+  are causal, so short decay times in narrow low bands read long. Zeros at
+  the end of an IR are ignored by `Lundeby` when the non-zero part ends in a
+  noise plateau, so a zero-padded noisy IR is analysed like the unpadded one.
+  The existing metrics are unchanged, except that `Definition` and `Clarity`
+  no longer depend on the architecture for a time too large for an `int`.
 
 ## [v0.16.0] - 2026-12-16
 
