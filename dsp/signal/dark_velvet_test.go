@@ -133,17 +133,37 @@ func TestDarkVelvetNoiseExactFit(t *testing.T) {
 		density    float64
 		samples    int
 		want       int
+		widest     int // the largest valid width
 	}{
 		// Td = 44100/43 is rounded up, so 43*Td > 44100 in float64.
-		{"Td rounded up", 44100, 43, 44100, 43},
-		{"one sample short", 44100, 43, 44099, 42},
+		{"Td rounded up", 44100, 43, 44100, 43, 1025},
+		{"one sample short", 44100, 43, 44099, 42, 1025},
 		// The density 48000/49 is itself rounded, but Td is exactly 49.
-		{"rounded density, integer Td", 48000, 48000.0 / 49, 49 * 1000, 1000},
+		{"rounded density, integer Td", 48000, 48000.0 / 49, 49 * 1000, 1000, 49},
+		// Td = 48000/(48000/31) rounds to 30.999999999999996: a width of 31
+		// must still be accepted and fit its 31-sample periods.
+		{"rounded density, Td just below 31", 48000, 48000.0 / 31, 31 * 1000, 1000, 31},
+		// Td = 78.99999999999999, and 79*density > 48000 in float64 too.
+		{"rounded density, Td just below 79", 48000, 48000.0 / 79, 79 * 1000, 1000, 79},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			widest := int(math.Floor(tc.sampleRate / tc.density))
+			widest := tc.widest
+			g := newVelvetGen(tc.sampleRate, 1)
+
+			// The power helpers accept exactly the widths the generator accepts.
+			if _, err := g.DarkVelvetMeanPower(tc.density, 1, widest, 1); err != nil {
+				t.Fatalf("DarkVelvetMeanPower(width %d) error = %v", widest, err)
+			}
+
+			if _, err := g.DarkVelvetPowerSpectrum(tc.density, 1, widest, 1); err != nil {
+				t.Fatalf("DarkVelvetPowerSpectrum(width %d) error = %v", widest, err)
+			}
+
+			if _, err := g.DarkVelvetNoisePulses(tc.density, 1, widest+1, tc.samples); err == nil {
+				t.Fatalf("DarkVelvetNoisePulses(width %d) error = nil, want error", widest+1)
+			}
 
 			for _, minWidth := range []int{1, widest} {
 				for seed := range int64(50) {
@@ -273,7 +293,6 @@ func TestDarkVelvetNoiseWidthDistribution(t *testing.T) {
 		t.Fatalf("DarkVelvetNoisePulses() error = %v", err)
 	}
 
-	pmf := darkVelvetWidthPMF(minWidth, maxWidth)
 	counts := make([]int, maxWidth-minWidth+1)
 
 	for _, w := range p.Widths {
@@ -288,7 +307,7 @@ func TestDarkVelvetNoiseWidthDistribution(t *testing.T) {
 			t.Fatalf("width %d never drawn", i+minWidth)
 		}
 
-		e := n * pmf[i]
+		e := n * darkVelvetWidthProb(minWidth, maxWidth, i+minWidth)
 		chi2 += (float64(c) - e) * (float64(c) - e) / e
 	}
 
@@ -301,18 +320,24 @@ func TestDarkVelvetNoiseWidthDistribution(t *testing.T) {
 	}
 }
 
-func TestDarkVelvetWidthPMF(t *testing.T) {
-	if got := darkVelvetWidthPMF(7, 7); len(got) != 1 || got[0] != 1 {
-		t.Fatalf("pmf(7,7) = %v, want [1]", got)
+func TestDarkVelvetWidthProb(t *testing.T) {
+	if got := darkVelvetWidthProb(7, 7, 7); got != 1 {
+		t.Fatalf("prob(7..7, 7) = %v, want 1", got)
 	}
 
-	got := darkVelvetWidthPMF(3, 5)
-	want := []float64{0.25, 0.5, 0.25}
-
-	for i := range want {
-		if math.Abs(got[i]-want[i]) > 1e-15 {
-			t.Fatalf("pmf(3,5) = %v, want %v", got, want)
+	for i, want := range []float64{0.25, 0.5, 0.25} {
+		if got := darkVelvetWidthProb(3, 5, 3+i); math.Abs(got-want) > 1e-15 {
+			t.Fatalf("prob(3..5, %d) = %v, want %v", 3+i, got, want)
 		}
+	}
+
+	sum := 0.0
+	for w := 1; w <= 24; w++ {
+		sum += darkVelvetWidthProb(1, 24, w)
+	}
+
+	if math.Abs(sum-1) > 1e-14 {
+		t.Fatalf("prob(1..24) sums to %v, want 1", sum)
 	}
 }
 
@@ -537,6 +562,112 @@ func TestDarkVelvetMeanPulseMagnitude(t *testing.T) {
 		got, err = DarkVelvetMeanPulseMagnitude(1, 1, omega)
 		if err != nil || math.Abs(got-1) > 1e-12 {
 			t.Fatalf("magnitude(1,1,%v) = %v, %v; want 1", omega, got, err)
+		}
+	}
+}
+
+// TestDarkVelvetMeanPulseMagnitudeWideNull covers pulses so wide that a
+// spectral null lies at a frequency where sin(omega/2) is tiny: the limit
+// |W_w| = w holds only where w*omega is small too, not merely sin(omega/2).
+func TestDarkVelvetMeanPulseMagnitudeWideNull(t *testing.T) {
+	const w = 1e13
+
+	// First spectral null of a width-w pulse.
+	got, err := DarkVelvetMeanPulseMagnitude(w, w, 2*math.Pi/w)
+	if err != nil || got > 1e-2 {
+		t.Fatalf("magnitude(w=1e13) at its first null = %v, %v; want about 0", got, err)
+	}
+
+	// Half way to the null: |sin(pi/2)/sin(pi/(2w))| = 2w/pi.
+	got, err = DarkVelvetMeanPulseMagnitude(w, w, math.Pi/w)
+	if want := 2 * w / math.Pi; err != nil || math.Abs(got/want-1) > 1e-9 {
+		t.Fatalf("magnitude(w=1e13, pi/w) = %v, %v; want %v", got, err, want)
+	}
+
+	// The power spectrum shares the pulse magnitude: Td = 1e13 at fs = 48000.
+	g := newVelvetGen(48000, 1)
+
+	ps, err := g.DarkVelvetPowerSpectrum(48000/w, w, w, 2*math.Pi/w)
+	if err != nil || ps > 1e-6 {
+		t.Fatalf("power spectrum(w=1e13) at its first null = %v, %v; want about 0", ps, err)
+	}
+
+	// Ordinary widths and frequencies, including the limit w at multiples of
+	// 2*pi and at a subnormal frequency.
+	for _, tc := range []struct {
+		width int
+		omega float64
+		want  float64
+	}{
+		{4, 0.3, math.Abs(math.Sin(4*0.3/2) / math.Sin(0.3/2))},
+		{24, 2.5, math.Abs(math.Sin(24*2.5/2) / math.Sin(2.5/2))},
+		{7, 1e-9, 7},
+		{5, 6 * math.Pi, 5},
+		{5, -4 * math.Pi, 5},
+		{9, 5e-324, 9},
+		{1 << 40, 0, 1 << 40},
+	} {
+		got, err := DarkVelvetMeanPulseMagnitude(tc.width, tc.width, tc.omega)
+		if err != nil || math.Abs(got-tc.want) > 1e-12*tc.want {
+			t.Errorf("magnitude(w=%d, %v) = %v, %v; want %v", tc.width, tc.omega, got, err, tc.want)
+		}
+	}
+}
+
+// TestDarkVelvetSpectrumValues pins the spectral helpers to values computed
+// with an explicit eq. (8) probability table, and checks that they evaluate
+// wide width ranges without allocating.
+func TestDarkVelvetSpectrumValues(t *testing.T) {
+	g := newVelvetGen(48000, 1)
+
+	for _, tc := range []struct {
+		minWidth, maxWidth int
+		omega              float64
+		magnitude, power   float64
+	}{
+		{1, 24, 0.3, 4.0524340386715556, 0.86605649292517084},
+		{1, 24, 2.5, 0.67278957532095518, 0.02328438964803722},
+		{3, 20, 1, 1.292461651210044, 0.086872904187934544},
+		{5, 5, 0.7, 2.8696186603694587, 0.34311296899752525},
+		{1, 2, 1.1, 1.3525245220595057, 0.08139983839273239},
+	} {
+		mag, err := DarkVelvetMeanPulseMagnitude(tc.minWidth, tc.maxWidth, tc.omega)
+		if err != nil || math.Abs(mag-tc.magnitude) > 1e-14*tc.magnitude {
+			t.Errorf("magnitude(%d..%d, %v) = %v, %v; want %v", tc.minWidth, tc.maxWidth, tc.omega, mag, err, tc.magnitude)
+		}
+
+		ps, err := g.DarkVelvetPowerSpectrum(2000, tc.minWidth, tc.maxWidth, tc.omega)
+		if err != nil || math.Abs(ps-tc.power) > 1e-14*tc.power {
+			t.Errorf("power spectrum(%d..%d, %v) = %v, %v; want %v", tc.minWidth, tc.maxWidth, tc.omega, ps, err, tc.power)
+		}
+	}
+
+	// Widths 1..48000 (density 1 at fs = 48000, Td = 48000).
+	if n := testing.AllocsPerRun(10, func() { _, _ = DarkVelvetMeanPulseMagnitude(1, 48000, 1) }); n != 0 {
+		t.Errorf("DarkVelvetMeanPulseMagnitude(1..48000) allocates %v times per call, want 0", n)
+	}
+
+	if n := testing.AllocsPerRun(10, func() { _, _ = g.DarkVelvetPowerSpectrum(1, 1, 48000, 1) }); n != 0 {
+		t.Errorf("DarkVelvetPowerSpectrum(1..48000) allocates %v times per call, want 0", n)
+	}
+}
+
+// TestDarkVelvetMeanPowerLargeAmplitude covers amplitudes whose square
+// overflows on its own although the mean power is finite.
+func TestDarkVelvetMeanPowerLargeAmplitude(t *testing.T) {
+	g := newVelvetGen(48000, 1)
+
+	for _, tc := range []struct {
+		minWidth, maxWidth int
+		amplitude, want    float64
+	}{
+		{24, 24, 1e154, 1e308},         // duty cycle 1
+		{12, 12, 1.3e154, 0.845e308},   // amplitude^2 = 1.69e308, duty cycle 0.5
+		{1, 23, 1.5e154, 2.25e308 / 2}, // amplitude^2 overflows, duty cycle 0.5
+	} {
+		got, err := g.DarkVelvetMeanPower(2000, tc.minWidth, tc.maxWidth, tc.amplitude)
+		if err != nil || math.Abs(got/tc.want-1) > 1e-14 {
+			t.Errorf("DarkVelvetMeanPower(%d..%d, %g) = %v, %v; want %v", tc.minWidth, tc.maxWidth, tc.amplitude, got, err, tc.want)
 		}
 	}
 }

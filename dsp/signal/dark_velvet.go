@@ -81,8 +81,9 @@ func (p DarkVelvetPulses) Dense(amplitude float64) []float64 {
 // to original velvet noise).
 //
 // density must be finite and in (0, fs]; 1 <= minWidth <= maxWidth <= Td
-// (the paper's constraint that keeps a pulse inside its grid period);
-// samples must be > 0.
+// (the paper's constraint that keeps a pulse inside its grid period; Td is
+// allowed one ulp of roundoff, so that a density of fs/n rounded in float64
+// still admits a width of n); samples must be > 0.
 //
 // Deviations from the paper: the random numbers are drawn in the order
 // above, not r1, r2, r3, so that unit width reproduces original velvet
@@ -171,7 +172,13 @@ func (g *Generator) DarkVelvetMeanPower(density float64, minWidth, maxWidth int,
 		return 0, err
 	}
 
-	return amplitude * amplitude * float64(minWidth+maxWidth) / 2 / td, nil
+	// The duty cycle E[w]/Td is at most 1 (up to roundoff), so multiplying it
+	// in before the second amplitude factor overflows only if the result
+	// does. The widths are converted separately so that their sum cannot
+	// overflow int.
+	duty := (float64(minWidth) + float64(maxWidth)) / 2 / td
+
+	return amplitude * (amplitude * duty), nil
 }
 
 // DarkVelvetPowerSpectrum returns the expected power spectral density of
@@ -206,12 +213,14 @@ func (g *Generator) DarkVelvetPowerSpectrum(density float64, minWidth, maxWidth 
 		return 0, fmt.Errorf("dark velvet noise frequency must be finite: %f", omega)
 	}
 
-	pmf := darkVelvetWidthPMF(minWidth, maxWidth)
 	sum := 0.0
 
-	for j, p := range pmf {
-		a := rectPulseMagnitude(minWidth+j, omega)
-		sum += p * a * a
+	// Counting j rather than w keeps the loop finite for maxWidth ==
+	// math.MaxInt (minWidth >= 1, so the span cannot overflow).
+	for j := range maxWidth - minWidth + 1 {
+		w := minWidth + j
+		a := rectPulseMagnitude(w, omega)
+		sum += darkVelvetWidthProb(minWidth, maxWidth, w) * a * a
 	}
 
 	return sum / td, nil
@@ -247,52 +256,51 @@ func DarkVelvetMeanPulseMagnitude(minWidth, maxWidth int, omega float64) (float6
 		return 0, fmt.Errorf("dark velvet noise frequency must be finite: %f", omega)
 	}
 
-	pmf := darkVelvetWidthPMF(minWidth, maxWidth)
 	sum := 0.0
 
-	for j, p := range pmf {
-		sum += p * rectPulseMagnitude(minWidth+j, omega)
+	for j := range maxWidth - minWidth + 1 {
+		w := minWidth + j
+		sum += darkVelvetWidthProb(minWidth, maxWidth, w) * rectPulseMagnitude(w, omega)
 	}
 
 	return sum, nil
 }
 
-// darkVelvetWidthPMF returns the probabilities of the widths minWidth ..
-// maxWidth drawn by eq. (8), w = round(r*(maxWidth-minWidth) + minWidth)
+// darkVelvetWidthProb returns the probability of width w, minWidth <= w <=
+// maxWidth, drawn by eq. (8), w = round(r*(maxWidth-minWidth) + minWidth)
 // with r uniform in [0, 1): 1/span for inner widths, 1/(2*span) for the
 // two end widths, span = maxWidth-minWidth; a single width has probability 1.
-func darkVelvetWidthPMF(minWidth, maxWidth int) []float64 {
-	n := maxWidth - minWidth + 1
-
-	pmf := make([]float64, n)
-	if n == 1 {
-		pmf[0] = 1
-		return pmf
+func darkVelvetWidthProb(minWidth, maxWidth, w int) float64 {
+	if minWidth == maxWidth {
+		return 1
 	}
 
-	span := float64(maxWidth - minWidth)
-	for j := range pmf {
-		pmf[j] = 1 / span
+	p := 1 / float64(maxWidth-minWidth)
+	if w == minWidth || w == maxWidth {
+		p /= 2
 	}
 
-	pmf[0] /= 2
-	pmf[n-1] /= 2
-
-	return pmf
+	return p
 }
 
 // rectPulseMagnitude returns |sum_{n=0}^{width-1} e^{-i*omega*n}| =
 // |sin(width*omega/2) / sin(omega/2)|, with the limit width at multiples
 // of 2*pi.
 func rectPulseMagnitude(width int, omega float64) float64 {
-	om := math.Remainder(omega, 2*math.Pi)
+	// x is the half angle reduced to [-pi/2, pi/2], so sin(x) == 0 only at x == 0.
+	x := math.Remainder(omega, 2*math.Pi) / 2
+	w := float64(width)
 
-	den := math.Sin(om / 2)
-	if math.Abs(den) < 1e-12 {
-		return float64(width)
+	// sin(w*x)/sin(x) = w * (1 - (w^2-1)*x^2/6 + O((w*x)^4)), so for
+	// |w*x| < 1e-8 the relative error of returning w is below 2e-17, under
+	// half an ulp. This also covers x == 0 and a subnormal x, where the
+	// quotient would lose precision. A small sin(x) alone is not enough: a
+	// wide pulse has its first null at x = pi/w.
+	if math.Abs(w*x) < 1e-8 {
+		return w
 	}
 
-	return math.Abs(math.Sin(float64(width)*om/2) / den)
+	return math.Abs(math.Sin(w*x) / math.Sin(x))
 }
 
 // darkVelvetPeriod validates sample rate, density and widths and returns
@@ -311,8 +319,18 @@ func (g *Generator) darkVelvetPeriod(density float64, minWidth, maxWidth int) (f
 	return td, nil
 }
 
+// checkDarkVelvetWidths requires 1 <= minWidth <= maxWidth <= Td, with one
+// ulp of tolerance on Td. A density given as fs/n for an integer n is
+// itself rounded, and Td = fs/density can then come out an ulp below n
+// (fs = 48000, n = 31: Td = 30.999999999999996), although the grid holds
+// n-sample periods. Neither of velvetGrid's two exact-fit comparisons
+// covers every such case (n = 79 at fs = 48000 fails both), one ulp does.
+// A width n that exceeds Td by an ulp still fits: m*Td + r2*(Td-n) then
+// lies within m*n*2^-51 of m*n, far less than 0.5 for any length that fits
+// in memory, so the pulse positions round to multiples of n and the last
+// pulse ends at the last counted period boundary.
 func checkDarkVelvetWidths(td float64, minWidth, maxWidth int) error {
-	if minWidth < 1 || minWidth > maxWidth || float64(maxWidth) > td {
+	if minWidth < 1 || minWidth > maxWidth || float64(maxWidth) > math.Nextafter(td, math.Inf(1)) {
 		return fmt.Errorf("dark velvet noise widths must satisfy 1 <= min width <= max width <= Td = %f: %d, %d",
 			td, minWidth, maxWidth)
 	}
