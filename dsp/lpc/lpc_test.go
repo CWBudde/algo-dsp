@@ -145,10 +145,18 @@ func absInt(i int) int {
 	return i
 }
 
+// maxAbsDiff returns the largest |a[i]-b[i]|. A NaN difference counts as +Inf,
+// so that a "d > tolerance" check fails on invalid output.
 func maxAbsDiff(a, b []float64) float64 {
 	d := 0.0
+
 	for i := range a {
-		d = max(d, math.Abs(a[i]-b[i]))
+		diff := math.Abs(a[i] - b[i])
+		if math.IsNaN(diff) {
+			return math.Inf(1)
+		}
+
+		d = max(d, diff)
 	}
 
 	return d
@@ -480,6 +488,163 @@ func TestSingularAutocorrelation(t *testing.T) {
 
 	if maxAbsDiff(model.A, []float64{1, -1, 0, 0}) != 0 || model.Err != 0 {
 		t.Fatalf("constant: A=%v Err=%g", model.A, model.Err)
+	}
+}
+
+// After an exact prediction at order m the remaining lags are determined by
+// the predictor; anything else is not positive semi-definite.
+func TestSingularAutocorrelationChecksRemainingLags(t *testing.T) {
+	t.Parallel()
+
+	tone := func(n int) []float64 {
+		r := make([]float64, n)
+		for k := range r {
+			r[k] = math.Cos(0.4 * float64(k))
+		}
+
+		return r
+	}
+
+	lastOff := tone(9)
+	lastOff[8] += 1e-6
+
+	middleOff := tone(9)
+	middleOff[4] -= 1e-6
+
+	for _, r := range [][]float64{
+		{1, 1, 0},
+		{1, 1, 1 - 1e-7},
+		{1, -1, -1},
+		{1, 1, 1, 1, 0.5},
+		{1e-300, 1e-300, 0},
+		{1e300, 1e300, 0},
+		lastOff,
+		middleOff,
+	} {
+		_, err := lpc.LevinsonDurbin(r, len(r)-1)
+		if !errors.Is(err, lpc.ErrNotPositiveDefinite) {
+			t.Errorf("r=%v: got %v, want ErrNotPositiveDefinite", r, err)
+		}
+	}
+}
+
+// A weak second tone leaves a stage error close to the singularity threshold;
+// dividing by it amplifies the rounding of the lags.
+func TestLevinsonDurbinWeakSecondTone(t *testing.T) {
+	t.Parallel()
+
+	r := make([]float64, 5)
+	for k := range r {
+		r[k] = 0.5*math.Cos(0.5*float64(k)) + 0.5*1e-10*math.Cos(0.7*float64(k))
+	}
+
+	model, err := lpc.LevinsonDurbin(r, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i, k := range model.K {
+		if !(math.Abs(k) <= 1) {
+			t.Errorf("|K[%d]|=%g > 1", i, math.Abs(k))
+		}
+	}
+}
+
+// Sums of cosines are positive semi-definite and, with 2*tones <= order,
+// singular. Their rounded lags must be accepted at any order and level, and
+// must be rejected once the last lag is clearly off.
+func TestLevinsonDurbinToneSweep(t *testing.T) {
+	t.Parallel()
+
+	rng := rand.New(rand.NewPCG(70, 0))
+
+	for _, p := range []int{2, 3, 4, 6, 10, 16, 32, 64, 200} {
+		for trial := range 300 {
+			r := make([]float64, p+1)
+
+			tones := 1 + rng.IntN(min(p, 20))
+			for range tones {
+				w := math.Pi * rng.Float64()
+				amp := math.Pow(10, -14*rng.Float64())
+
+				for k := range r {
+					r[k] += amp * math.Cos(w*float64(k))
+				}
+			}
+
+			model, err := lpc.LevinsonDurbin(r, p)
+			if err != nil {
+				t.Fatalf("p=%d trial %d, %d tones: %v", p, trial, tones, err)
+			}
+
+			for i, k := range model.K {
+				if !(math.Abs(k) <= 1) {
+					t.Fatalf("p=%d trial %d: |K[%d]|=%g > 1", p, trial, i, math.Abs(k))
+				}
+			}
+		}
+	}
+
+	// Two tones are predicted exactly at order 4: every lag above is determined.
+	for _, p := range []int{5, 6, 8, 16, 64} {
+		for range 300 {
+			w1, w2 := 0.2+rng.Float64(), 1.6+rng.Float64()
+
+			r := make([]float64, p+1)
+			for k := range r {
+				r[k] = math.Cos(w1*float64(k)) + 0.5*math.Cos(w2*float64(k))
+			}
+
+			r[p] += math.Copysign(1e-9, rng.Float64()-0.5)
+
+			_, err := lpc.LevinsonDurbin(r, p)
+			if !errors.Is(err, lpc.ErrNotPositiveDefinite) {
+				t.Fatalf("p=%d, w=%g, %g, last lag off by 1e-9: got %v, want ErrNotPositiveDefinite", p, w1, w2, err)
+			}
+		}
+	}
+}
+
+// The biased autocorrelation of a smooth block is positive definite, but its
+// prediction error soon falls to the rounding level of the lags.
+func TestAnalyzeSmoothBlock(t *testing.T) {
+	t.Parallel()
+
+	const n = 1000
+
+	for _, w := range []float64{0, 0.05, 0.7} {
+		for _, width := range []float64{3, 5, 7} {
+			x := make([]float64, n)
+			for i := range x {
+				z := (2*float64(i)/(n-1) - 1) * width
+				x[i] = math.Exp(-z*z/2) * math.Cos(w*float64(i))
+			}
+
+			for order := 1; order <= 40; order++ {
+				_, err := lpc.Analyze(x, order)
+				if err != nil {
+					t.Errorf("w=%g width=%g order %d: %v", w, width, order, err)
+				}
+			}
+		}
+	}
+}
+
+// 1/a[0] overflows for a tiny leading coefficient; the quotient does not.
+func TestSynthesizeTinyLeadingCoefficient(t *testing.T) {
+	t.Parallel()
+
+	const tiny = 1e-320
+
+	y := make([]float64, 3)
+
+	err := lpc.Synthesize(y, []float64{tiny, 0, 2 * tiny}, []float64{tiny})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := []float64{1, 0, 2}; maxAbsDiff(y, want) != 0 {
+		t.Fatalf("got %v, want %v", y, want)
 	}
 }
 
