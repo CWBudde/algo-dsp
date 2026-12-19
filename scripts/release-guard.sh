@@ -393,13 +393,16 @@ cmd_gate() {
 #
 # The section ends at the next heading of the same or a higher level, not at
 # any heading: a "### Changed" below "## [v0.8.0]" belongs to the section, and
-# stopping there would leave the notes empty.
+# stopping there would leave the notes empty. A level-one heading ends it too.
+# Lines inside a fenced code block are never headings, so a shell comment in an
+# example does not end the notes.
 changelog_section() {
 	awk -v v="$(printf '%s' "${1#v}" | sed 's/[.]/[.]/g')" '
-      !f && tolower($0) ~ "^##+ *\\[?v?" tolower(v) "\\]?([^0-9.-].*)?$" {
+      /^(```|~~~)/ {fence = !fence}
+      !f && !fence && tolower($0) ~ "^##+ *\\[?v?" tolower(v) "\\]?([^0-9.-].*)?$" {
         match($0, /^#+/); level = RLENGTH; f = 1; next
       }
-      f && match($0, /^##+ /) && RLENGTH - 1 <= level {exit}
+      f && !fence && match($0, /^#+ /) && RLENGTH - 1 <= level {exit}
       f {print}
     ' CHANGELOG.md | head -40
 }
@@ -437,9 +440,8 @@ check_canonical() {
 		return 0
 	fi
 	local tmp
-	tmp=$(mktemp)
-	if ! curl -fsSL --max-time 15 "$CANONICAL_URL" -o "$tmp" 2>/dev/null; then
-		rm -f "$tmp"
+	if ! tmp=$(mktemp) || ! curl -fsSL --max-time 15 "$CANONICAL_URL" -o "$tmp" 2>/dev/null; then
+		rm -f "${tmp:-}"
 		warn "could not fetch the canonical release-guard.sh — this copy is unverified"
 		return 0
 	fi
@@ -473,8 +475,15 @@ cmd_sync() {
 	# The download goes to a new file next to this one and is then renamed over
 	# it. Writing into the running script instead would change the bytes bash is
 	# still reading.
+	#
+	# Every step is checked by hand. main calls this function in a `||` list,
+	# which disables errexit for everything in it, so an unchecked failure would
+	# fall through to the success message.
 	local tmp
-	tmp=$(mktemp "${SELF}.XXXXXX")
+	if ! tmp=$(mktemp "${SELF}.XXXXXX"); then
+		fail "could not create a file next to ${SELF} — this copy is unchanged"
+		return 1
+	fi
 	if ! curl -fsSL --max-time 30 "$CANONICAL_URL" -o "$tmp"; then
 		rm -f "$tmp"
 		fail "could not fetch ${CANONICAL_URL}"
@@ -490,8 +499,11 @@ cmd_sync() {
 		ok "release-guard.sh already matches the canonical copy"
 		return 0
 	fi
-	chmod 755 "$tmp"
-	mv "$tmp" "$SELF"
+	if ! chmod 755 "$tmp" || ! mv "$tmp" "$SELF"; then
+		rm -f "$tmp"
+		fail "could not replace ${SELF} — this copy is unchanged"
+		return 1
+	fi
 	ok "release-guard.sh updated from the canonical copy — review with git diff, then commit"
 }
 

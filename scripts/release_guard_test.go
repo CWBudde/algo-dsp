@@ -212,6 +212,25 @@ func TestReleaseGuardNotes(t *testing.T) {
 			want:      "- deep",
 		},
 		{
+			name:      "stops at a level-one heading",
+			changelog: "## [v0.8.0]\n\n- new\n\n# Older releases\n\n- unrelated\n",
+			version:   "v0.8.0",
+			want:      "- new",
+		},
+		{
+			name: "does not take a comment in a code block for a heading",
+			changelog: "## [v0.8.0]\n\n- new\n\n```sh\n# a comment\n## [v0.7.0]\n```\n\n- after\n\n" +
+				"## [v0.7.0]\n\n- old\n",
+			version: "v0.8.0",
+			want:    "- new\n\n```sh\n# a comment\n## [v0.7.0]\n```\n\n- after",
+		},
+		{
+			name:      "does not take a heading in a code block for the release",
+			changelog: "## [v0.9.0]\n\n```md\n## [v0.8.0]\n\n- quoted\n```\n\n## [v0.8.0]\n\n- real\n",
+			version:   "v0.8.0",
+			want:      "- real",
+		},
+		{
 			name:      "prints at most 40 lines",
 			changelog: long,
 			version:   "v0.8.0",
@@ -358,6 +377,69 @@ func TestReleaseGuardSync(t *testing.T) {
 			stdout, stderr, code = run(t, dir, env, shell, check...)
 			if code != 0 || !strings.Contains(stdout, "matches the canonical copy") {
 				t.Fatalf("check of the synced copy: exit %d, output:\n%s%s", code, stdout, stderr)
+			}
+		})
+	}
+}
+
+// TestReleaseGuardSyncReportsFailure makes the directory of a drifted copy
+// read-only, so the copy cannot be replaced. sync must then fail and leave the
+// copy as it was, not report an update.
+func TestReleaseGuardSyncReportsFailure(t *testing.T) {
+	for _, tool := range []string{"curl", "go"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not found", tool)
+		}
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root can write into a read-only directory")
+	}
+
+	canonical, err := os.ReadFile(guardPath(t))
+	if err != nil {
+		t.Fatalf("read %s: %v", guardName, err)
+	}
+
+	drifted := append(canonical, []byte("\n# drifted\n")...)
+
+	for _, shell := range shells(t) {
+		t.Run(shell, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, "go.mod", "module example.com/consumer\n\ngo 1.24\n")
+
+			stale := filepath.Join(dir, guardName)
+
+			err := os.WriteFile(stale, drifted, 0o700)
+			if err != nil {
+				t.Fatalf("write the stale copy: %v", err)
+			}
+
+			err = os.Chmod(dir, 0o500)
+			if err != nil {
+				t.Fatalf("make the directory read-only: %v", err)
+			}
+
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+			env := []string{"RELEASE_GUARD_CANONICAL_URL=file://" + guardPath(t)}
+
+			stdout, stderr, code := run(t, dir, env, shell, stale, "sync")
+			if code == 0 {
+				t.Fatalf("sync: exit 0, want a failure; output:\n%s%s", stdout, stderr)
+			}
+
+			if strings.Contains(stdout, "updated from the canonical copy") {
+				t.Errorf("sync reports an update that did not happen:\n%s", stdout)
+			}
+
+			after, err := os.ReadFile(stale)
+			if err != nil {
+				t.Fatalf("read the copy: %v", err)
+			}
+
+			if !bytes.Equal(after, drifted) {
+				t.Error("sync changed the copy although it reported a failure")
 			}
 		})
 	}
