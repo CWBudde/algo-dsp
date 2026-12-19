@@ -6,6 +6,16 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- `dsp/effects/restoration`: noise PSD tracking by minimum statistics
+  (Martin 2001), written from the paper. `NewMinimumStatistics` takes the
+  number of bins and the hop time; `(*MinimumStatistics).Update` consumes one
+  periodogram per frame without allocating and `NoiseInto` copies the current
+  estimate. The tracker needs no noise-only capture and no speech detector.
+  The search window (default 1.536 s in 8 subwindows) and the lower smoothing
+  limit are configurable; `MinSmoothingForSNR` is the paper's eq. 12. The
+  paper's per-frame constants, stated for a 16 ms hop, are converted to other
+  hops so that their time constants stay the same. On stationary white noise
+  the estimate reads 2–8 % low in the tests.
 - `dsp/separate`: non-negative matrix factorisation of a spectrogram,
   `V ≈ W·H`, under the β-divergence with the majorisation–minimisation
   multiplicative updates of Févotte & Idier (2011). `NewNMF` takes the number
