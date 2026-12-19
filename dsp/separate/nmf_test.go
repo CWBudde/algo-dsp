@@ -649,6 +649,144 @@ func TestBetaDivergence(t *testing.T) {
 	}
 }
 
+// TestBetaDivergenceNearLimits compares β next to 0 and 1, where the direct
+// formula is 0/0, with reference values computed in 80-digit arithmetic.
+func TestBetaDivergenceNearLimits(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		x, y, beta, want float64
+	}{
+		{1, 2, -1e-16, 0.19314718055994531},
+		{1, 2, 1e-16, 0.19314718055994531},
+		{1, 2, -1e-08, 0.19314717969194434},
+		{1, 2, 1e-08, 0.19314718142794629},
+		{1, 2, -0.01, 0.19228139463157615},
+		{1, 2, 0.01, 0.19401740469042575},
+		{1, 2, 0.9999999999999998, 0.30685281944005466},
+		{1, 2, 1.0000000000000002, 0.30685281944005471},
+		{1, 2, 0.99999999, 0.30685281797937614},
+		{1, 2, 1.00000001, 0.30685282090073324},
+		{1, 2, 0.99, 0.30539599913194548},
+		{1, 2, 1.01, 0.30831737067805737},
+		{3, 0.5, -1e-16, 3.208240530771945},
+		{3, 0.5, 1e-16, 3.208240530771945},
+		{3, 0.5, -1e-08, 3.2082405369793783},
+		{3, 0.5, 1e-08, 3.2082405245645114},
+		{3, 0.5, -0.01, 3.2144783780483013},
+		{3, 0.5, 0.01, 3.2020634617206167},
+		{3, 0.5, 0.9999999999999998, 2.8752784076841649},
+		{3, 0.5, 1.0000000000000002, 2.8752784076841649},
+		{3, 0.5, 0.99999999, 2.8752784082108302},
+		{3, 0.5, 1.00000001, 2.8752784071574995},
+		{3, 0.5, 0.99, 2.8758332224471026},
+		{3, 0.5, 1.01, 2.8747799125274427},
+		{1e-12, 1, -1e-16, 26.631021115929585},
+		{1e-12, 1, 1e-16, 26.631021115929514},
+		{1e-12, 1, -1e-08, 26.631024666986292},
+		{1e-12, 1, 1e-08, 26.631017564873435},
+		{1e-12, 1, -0.01, 30.520469164001693},
+		{1e-12, 1, 0.01, 23.376002522305679},
+		{1e-12, 1, 0.9999999999999998, 0.99999999997136924},
+		{1e-12, 1, 1.0000000000000002, 0.99999999997136879},
+		{1e-12, 1, 0.99999999, 1.0000000099713691},
+		{1e-12, 1, 1.00000001, 0.99999998997136919},
+		{1e-12, 1, 0.99, 1.0101010100678529},
+		{1e-12, 1, 1.01, 0.99009900987609678},
+		{1, 1e-12, -1e-16, 999999999971.3717},
+		{1, 1e-12, 1e-16, 999999999971.36633},
+		{1, 1e-12, -1e-08, 1000000266281.6157},
+		{1, 1e-12, 1e-08, 999999733661.19336},
+		{1, 1e-12, -0.01, 1305204691607.1914},
+		{1, 1e-12, 0.01, 766239974751.80103},
+		{1, 1e-12, 0.9999999999999998, 26.631021115929634},
+		{1, 1e-12, 1.0000000000000002, 26.631021115929464},
+		{1, 1e-12, 0.99999999, 26.631024923296557},
+		{1, 1e-12, 1.00000001, 26.631017308563283},
+		{1, 1e-12, 0.99, 30.815572845541034},
+		{1, 1e-12, 1.01, 23.15214348718138},
+		{1.000001, 1, -1e-16, 4.9999966658465007e-13},
+		{1.000001, 1, 1e-16, 4.9999966658465007e-13},
+		{1.000001, 1, -1e-08, 4.9999966658464846e-13},
+		{1.000001, 1, 1e-08, 4.9999966658465179e-13},
+		{1.000001, 1, -0.01, 4.9999966491798555e-13},
+		{1.000001, 1, 0.01, 4.999996682513147e-13},
+		{1.000001, 1, 0.9999999999999998, 4.9999983325115003e-13},
+		{1.000001, 1, 1.0000000000000002, 4.9999983325115003e-13},
+		{1.000001, 1, 0.99999999, 4.9999983325114841e-13},
+		{1.000001, 1, 1.00000001, 4.9999983325115174e-13},
+		{1.000001, 1, 0.99, 4.9999983158448469e-13},
+		{1.000001, 1, 1.01, 4.9999983491781546e-13},
+	}
+
+	for _, tc := range tests {
+		got, err := separate.BetaDivergence([][]float64{{tc.x}}, [][]float64{{tc.y}}, tc.beta)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Near x = y the value is the small difference of terms of size
+		// |x−y|, which limits the relative accuracy.
+		tol := 1e-13*tc.want + 1e-15*math.Abs(tc.x-tc.y)
+		if !(math.Abs(got-tc.want) <= tol) {
+			t.Errorf("d(%g|%g), β=%.17g: got %.17g, want %.17g", tc.x, tc.y, tc.beta, got, tc.want)
+		}
+	}
+}
+
+// TestBetaDivergenceNearLimitsNonNegative checks x ≈ y, where the divergence
+// itself vanishes.
+func TestBetaDivergenceNearLimitsNonNegative(t *testing.T) {
+	t.Parallel()
+
+	for _, limit := range []float64{separate.BetaIS, separate.BetaKL} {
+		for _, offset := range []float64{-1e-2, -1e-8, -2.5e-16, 2.5e-16, 1e-8, 1e-2} {
+			for _, rel := range []float64{-1e-3, -1e-8, -1e-15, 1e-15, 1e-8, 1e-3} {
+				beta, y := limit+offset, 3.0
+				x := y * (1 + rel)
+
+				got, err := separate.BetaDivergence([][]float64{{x}}, [][]float64{{y}}, beta)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if !(got >= 0 && got <= 10*rel*rel) {
+					t.Errorf("d(%.17g|%g), β=%.17g: got %g, want in [0, %g]", x, y, beta, got, 10*rel*rel)
+				}
+			}
+		}
+	}
+}
+
+// TestNMFNearLimitBetas checks that a β next to 0 or 1 fits like the limit
+// itself instead of stopping early on a wrong cost.
+func TestNMFNearLimitBetas(t *testing.T) {
+	t.Parallel()
+
+	v := [][]float64{{1, 2, 3}, {4, 3, 2}, {1, 2, 1}}
+
+	for _, limit := range []float64{separate.BetaIS, separate.BetaKL} {
+		_, _, want, err := newNMF(t, 2, separate.WithBeta(limit)).Fit(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, offset := range []float64{-1e-12, -2.5e-16, 2.5e-16, 1e-12} {
+			beta := limit + offset
+
+			_, _, got, err := newNMF(t, 2, separate.WithBeta(beta)).Fit(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got.Iterations != want.Iterations || got.Converged != want.Converged ||
+				math.Abs(got.Cost-want.Cost) > 1e-9*want.Cost {
+				t.Errorf("β=%.17g: stats %+v, want %+v as for β=%g", beta, got, want, limit)
+			}
+		}
+	}
+}
+
 func TestBetaDivergenceErrors(t *testing.T) {
 	t.Parallel()
 
