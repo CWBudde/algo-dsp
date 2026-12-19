@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [v0.17.0] - 2026-12-19
+
 ### Added
 
 - `dsp/effects/restoration`: noise PSD tracking by minimum statistics
