@@ -196,11 +196,14 @@ func NewMinimumStatistics(cfg MinimumStatisticsConfig) (*MinimumStatistics, erro
 	// 1 < subwc < V, so V ≥ 3 is needed for the estimate to move at all
 	// (and for a subwindow to have an inner frame that can hold a local
 	// minimum, Sec. VI).
-	v := int(math.Round(window / cfg.HopSeconds / float64(u)))
-	if v < 3 || v > 1<<16 {
-		return nil, fmt.Errorf("restoration.minstat: search window gives %d frames per subwindow, need at least 3", v)
+	// The count is checked before the int conversion, whose result for a
+	// float64 beyond the int range depends on the architecture.
+	perSubwindow := math.Round(window / cfg.HopSeconds / float64(u))
+	if perSubwindow < 3 || perSubwindow > 1<<16 {
+		return nil, fmt.Errorf("restoration.minstat: search window gives %g frames per subwindow, need 3 to 65536", perSubwindow)
 	}
 
+	v := int(perSubwindow)
 	d := u * v
 	n := cfg.Bins
 
