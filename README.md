@@ -60,7 +60,7 @@ func main() {
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `measure/thd`             | THD and THD+N analysis with auto fundamental detection, odd/even harmonic separation, rub-and-buzz detection, SINAD, and configurable frequency range                                 |
 | `measure/sweep`           | Log and linear sweep generation with inverse filter calculation, FFT-based deconvolution, and harmonic IR extraction                                                                  |
-| `measure/ir`              | Impulse response metrics: RT60, EDT, T20, T30, C50, C80, D50, D80, center time, Schroeder backward integration                                                                        |
+| `measure/ir`              | Impulse response metrics: RT60, EDT, T20, T30, C50, C80, D50, D80, center time, DRR, Schroeder integration, Lundeby truncation, noise-compensated decay times, band-wise analysis     |
 | `measure/loudness`        | Bounded integrated BS.1770 analysis, linked loudness-gain planning and normalization; legacy approximate live meter                                                                   |
 | `measure/music/features`  | Frame features for music analysis: RMS, peak, centroid, stereo width, spectral flux, band envelopes, energy-preserving log-frequency spectrogram, envelope normalizer, silence finder |
 | `measure/music/onset`     | Spectral-flux onset detection with attack refinement, heuristic kick/snare/hat classification                                                                                         |

@@ -46,6 +46,20 @@ All notable changes to this project are documented in this file.
   all-pole filter that inverts it. `ReflectionToPredictor` and
   `PredictorToReflection` convert between the two forms. The convention is
   `A(z) = 1 + Σ a_k z^-k` throughout.
+- `measure/ir`: analysis of impulse responses with a noise floor.
+  `(*Analyzer).Lundeby` estimates the noise level, the late decay slope and
+  the crossover point where the decay meets the noise (Lundeby et al. 1995).
+  `(*Analyzer).CompensatedSchroederIntegral` integrates backwards from the
+  crossover and adds the energy of the truncated tail;
+  `WithNoiseSubtraction` also subtracts the noise power first (Chu 1978).
+  `(*Analyzer).CompensatedDecayTimes` returns EDT, T20, T30 and RT60 from
+  that curve and withholds a value whose range ends less than 10 dB above
+  the crossover level. `(*Analyzer).DRR` is the direct-to-reverberant ratio
+  for a given direct-sound window (`DefaultDRRWindowMs` = 2.5).
+  `(*Analyzer).AnalyzeBands` runs the plain metrics and the compensated
+  decay times per band of a `dsp/filter/bank` filter bank; the band filters
+  are causal, so short decay times in narrow low bands read long. The
+  existing metrics are unchanged.
 
 ## [v0.16.0] - 2026-12-16
 
