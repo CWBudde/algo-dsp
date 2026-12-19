@@ -145,9 +145,9 @@ func (t *Transform) Real(dst, x []float64) error {
 		return fmt.Errorf("%w: input block is silent", ErrZeroSpectrum)
 	}
 
-	fl := t.floor * peak
+	logFloor := t.logFloor(peak)
 	for k, v := range t.spec {
-		t.spec[k] = complex(math.Log(max(abs(v), fl)), 0)
+		t.spec[k] = complex(max(math.Log(abs(v)), logFloor), 0)
 	}
 
 	return t.inverse(dst[:t.n])
@@ -197,14 +197,14 @@ func (t *Transform) realFromHalf(dst, half []float64, isPower bool) error {
 		peak = math.Sqrt(peak)
 	}
 
-	fl := t.floor * peak
+	logFloor := t.logFloor(peak)
 
 	for k, v := range half {
 		if isPower {
 			v = math.Sqrt(v)
 		}
 
-		t.spec[k] = complex(math.Log(max(v, fl)), 0)
+		t.spec[k] = complex(max(math.Log(v), logFloor), 0)
 	}
 
 	return t.inverse(dst[:t.n])
@@ -257,7 +257,7 @@ func (t *Transform) Complex(dst, x []float64) (LinearPhase, error) {
 		return LinearPhase{}, fmt.Errorf("%w: input block is silent", ErrZeroSpectrum)
 	}
 
-	fl := t.floor * peak
+	logFloor := t.logFloor(peak)
 	half := t.n / 2
 
 	// The DC bin of a real signal is real: its phase is 0 or pi. Taking it
@@ -280,7 +280,7 @@ func (t *Transform) Complex(dst, x []float64) (LinearPhase, error) {
 			prev = p
 		}
 
-		t.spec[k] = complex(math.Log(max(abs(v), fl)), phase)
+		t.spec[k] = complex(max(math.Log(abs(v)), logFloor), phase)
 	}
 
 	offset := 0.0
@@ -341,8 +341,10 @@ func (t *Transform) expSpectrum(lp LinearPhase) {
 		sign = -1
 	}
 
-	// Reduce the delay modulo N so that k*delay cannot overflow.
-	delay := ((lp.Delay % t.n) + t.n) % t.n
+	// Reduce the delay modulo N so that k*delay cannot overflow. The product
+	// needs 64 bits even so, because int may have only 32.
+	n := int64(t.n)
+	delay := (int64(lp.Delay)%n + n) % n
 
 	// DC and Nyquist of a real sequence are real: imag(FFT(c)) is zero there
 	// and the delay term is +-1, so they are set exactly.
@@ -356,7 +358,7 @@ func (t *Transform) expSpectrum(lp LinearPhase) {
 	for k := 1; k < half; k++ {
 		v := t.spec[k]
 		m := math.Exp(real(v)) * sign
-		sin, cos := math.Sincos(imag(v) - 2*math.Pi*float64((k*delay)%t.n)/float64(t.n))
+		sin, cos := math.Sincos(imag(v) - 2*math.Pi*float64((int64(k)*delay)%n)/float64(n))
 		t.spec[k] = complex(m*cos, m*sin)
 	}
 
@@ -367,7 +369,7 @@ func (t *Transform) expSpectrum(lp LinearPhase) {
 // FoldMinimumPhase maps the real cepstrum c (even length N) to the complex
 // cepstrum of the minimum-phase sequence with the same magnitude, writing it
 // into dst[:N]: dst[0] = c[0], dst[n] = 2*c[n] for 0 < n < N/2,
-// dst[N/2] = c[N/2] and dst[n] = 0 for n > N/2. dst may alias c.
+// dst[N/2] = c[N/2] and dst[n] = 0 for n > N/2. dst may be c or overlap it.
 // FoldMinimumPhase does not allocate.
 func FoldMinimumPhase(dst, c []float64) error {
 	n := len(c)
@@ -379,25 +381,27 @@ func FoldMinimumPhase(dst, c []float64) error {
 		return fmt.Errorf("%w: dst has %d values, need %d", ErrShortDst, len(dst), n)
 	}
 
+	// Copy before doubling: dst may overlap c at any offset.
 	half := n / 2
-	dst[0] = c[0]
+	copy(dst[:half+1], c[:half+1])
 
 	for i := 1; i < half; i++ {
-		dst[i] = 2 * c[i]
+		dst[i] *= 2
 	}
 
-	dst[half] = c[half]
 	clear(dst[half+1 : n])
 
 	return nil
 }
 
-// MinimumPhase writes the minimum-phase sequence whose magnitude half
-// spectrum is mag (N/2+1 non-negative bins) into dst[:N]. It is
-// RealFromMagnitude, [FoldMinimumPhase] and InverseComplex with a zero
-// [LinearPhase]. The result has the floored magnitude mag on the grid and is
-// causal up to the time aliasing of the cepstrum. MinimumPhase does not
-// allocate.
+// MinimumPhase writes an N-point approximation of the minimum-phase sequence
+// whose magnitude half spectrum is mag (N/2+1 non-negative bins) into dst[:N].
+// It is RealFromMagnitude, [FoldMinimumPhase] and InverseComplex with a zero
+// [LinearPhase]. The result has the floored magnitude mag on the grid, but it
+// is time-aliased with period N. A larger N reduces the aliasing; on a grid too
+// coarse for mag the result, taken as an FIR filter, can have zeros outside the
+// unit circle, so a stable FIR inverse is not guaranteed. See the package
+// documentation. MinimumPhase does not allocate.
 func (t *Transform) MinimumPhase(dst, mag []float64) error {
 	err := t.checkDst(dst, t.n)
 	if err != nil {
@@ -415,6 +419,13 @@ func (t *Transform) MinimumPhase(dst, mag []float64) error {
 	}
 
 	return t.InverseComplex(dst, t.cep, LinearPhase{})
+}
+
+// logFloor returns the logarithm of the magnitude floor for a spectrum with the
+// given positive peak. The sum of logarithms is finite where the product
+// floor*peak underflows to zero.
+func (t *Transform) logFloor(peak float64) float64 {
+	return math.Log(t.floor) + math.Log(peak)
 }
 
 func (t *Transform) checkDst(dst []float64, need int) error {

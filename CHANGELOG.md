@@ -35,7 +35,8 @@ All notable changes to this project are documented in this file.
   phase and returns the removed sign and delay as a `LinearPhase`;
   `InverseComplex` restores the signal. `FoldMinimumPhase` and
   `(*Transform).MinimumPhase` give the minimum-phase sequence with a given
-  magnitude. Magnitudes are floored relative to the spectral peak
+  magnitude, up to time aliasing on the FFT grid (no guarantee of a stable FIR
+  inverse when the grid is too coarse). Magnitudes are floored relative to the spectral peak
   (`WithFloor`, default −240 dB); a silent block is an error.
 - `dsp/lpc`: `LevinsonDurbin` (and the allocation-free `LevinsonDurbinInto`)
   solve the normal equations from autocorrelation lags and return predictor,

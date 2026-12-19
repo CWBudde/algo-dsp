@@ -39,10 +39,18 @@ func newTransform(t *testing.T, n int, opts ...cepstrum.Option) *cepstrum.Transf
 	return tr
 }
 
+// maxAbsDiff returns the largest |a[i]-b[i]|. A NaN difference counts as +Inf,
+// so that a "d > tolerance" check fails on invalid output.
 func maxAbsDiff(a, b []float64) float64 {
 	d := 0.0
+
 	for i := range a {
-		d = max(d, math.Abs(a[i]-b[i]))
+		diff := math.Abs(a[i] - b[i])
+		if math.IsNaN(diff) {
+			return math.Inf(1)
+		}
+
+		d = max(d, diff)
 	}
 
 	return d
@@ -294,6 +302,80 @@ func TestFloorKeepsCepstrumFinite(t *testing.T) {
 	}
 }
 
+// floor * peak underflows to zero for a tiny peak or a tiny floor; the floor
+// must still apply to the zero at Nyquist.
+func TestFloorDoesNotUnderflow(t *testing.T) {
+	t.Parallel()
+
+	const n = 2
+
+	tests := []struct {
+		name        string
+		peak, floor float64
+	}{
+		{name: "tiny peak", peak: 0x1p-1070, floor: cepstrum.DefaultFloor},
+		{name: "tiny floor", peak: 0x1p-20, floor: 0x1p-1070},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tr := newTransform(t, n, cepstrum.WithFloor(tc.floor))
+			x := []float64{tc.peak / 2, tc.peak / 2}
+			mag := []float64{tc.peak, 0}
+
+			// Log spectrum: log(peak) at DC, log(floor)+log(peak) at Nyquist.
+			dc := math.Log(tc.peak)
+			ny := dc + math.Log(tc.floor)
+			want := []float64{(dc + ny) / 2, (dc - ny) / 2}
+
+			run := map[string]func(dst []float64) error{
+				"Real":              func(dst []float64) error { return tr.Real(dst, x) },
+				"Complex":           func(dst []float64) error { return complexErr(tr, dst, x) },
+				"RealFromMagnitude": func(dst []float64) error { return tr.RealFromMagnitude(dst, mag) },
+			}
+
+			for name, f := range run {
+				got := make([]float64, n)
+
+				err := f(got)
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+
+				if d := maxAbsDiff(got, want); d > 1e-12*math.Abs(ny) {
+					t.Errorf("%s: got %v, want %v", name, got, want)
+				}
+			}
+
+			h := make([]float64, n)
+
+			err := tr.MinimumPhase(h, mag)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if d := maxAbsDiff(h, x); d > 1e-10*tc.peak+0x1p-1074 {
+				t.Errorf("MinimumPhase: got %v, want %v", h, x)
+			}
+		})
+	}
+
+	// The same for a power spectrum, whose magnitude cannot be that small.
+	tr := newTransform(t, n, cepstrum.WithFloor(0x1p-1070))
+	got := make([]float64, n)
+
+	err := tr.RealFromPower(got, []float64{0x1p-40, 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := []float64{-555 * math.Ln2, 535 * math.Ln2}; maxAbsDiff(got, want) > 1e-10 {
+		t.Errorf("RealFromPower: got %v, want %v", got, want)
+	}
+}
+
 func TestComplexCepstrumOfMinimumPhaseTwoTap(t *testing.T) {
 	t.Parallel()
 
@@ -465,6 +547,34 @@ func TestComplexCepstrumIsShiftInvariant(t *testing.T) {
 	}
 }
 
+// With n = 100000 the product of bin and delay exceeds 2^31, so this fails
+// where int has 32 bits if the product is formed in int. On 64-bit targets it
+// only checks a large delay on a grid that is not a power of two.
+func TestInverseComplexLargeDelay(t *testing.T) {
+	t.Parallel()
+
+	const (
+		n     = 100000
+		delay = 49999
+	)
+
+	tr := newTransform(t, n)
+	y := make([]float64, n)
+
+	// A zero cepstrum is a unit impulse.
+	err := tr.InverseComplex(y, make([]float64, n), cepstrum.LinearPhase{Delay: delay})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := make([]float64, n)
+	want[delay] = 1
+
+	if d := maxAbsDiff(y, want); d > 1e-10 {
+		t.Fatalf("delayed impulse differs by %g", d)
+	}
+}
+
 func decaying(x []float64, r float64) []float64 {
 	g := 1.0
 	for i := range x {
@@ -499,6 +609,32 @@ func TestFoldMinimumPhase(t *testing.T) {
 
 	if maxAbsDiff(c, want) != 0 {
 		t.Fatalf("in place: got %v, want %v", c, want)
+	}
+}
+
+// dst may start anywhere inside c, or the other way round.
+func TestFoldMinimumPhaseOverlappingSlices(t *testing.T) {
+	t.Parallel()
+
+	c := []float64{1, 2, 3, 4, 5, 4, 3, 2}
+	want := []float64{1, 4, 6, 8, 5, 0, 0, 0}
+	n := len(c)
+
+	for shift := -n; shift <= n; shift++ {
+		backing := make([]float64, 3*n)
+		src := backing[n : 2*n]
+		dst := backing[n+shift : 2*n+shift]
+
+		copy(src, c)
+
+		err := cepstrum.FoldMinimumPhase(dst, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if maxAbsDiff(dst, want) != 0 {
+			t.Errorf("shift %d: got %v, want %v", shift, dst, want)
+		}
 	}
 }
 
@@ -576,6 +712,31 @@ func TestMinimumPhaseFromMagnitude(t *testing.T) {
 				t.Fatalf("anticausal energy %g", tail)
 			}
 		})
+	}
+}
+
+// On a coarse grid the result is the time-aliased minimum-phase sequence, and
+// as an FIR filter it need not be minimum phase: the product of its zeros,
+// |h[N-1]/h[0]|, exceeds 1 here. This pins the documented limit.
+func TestMinimumPhaseCoarseGridLimit(t *testing.T) {
+	t.Parallel()
+
+	tr := newTransform(t, 4)
+	h := make([]float64, 4)
+
+	err := tr.MinimumPhase(h, []float64{1, 100, 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if ratio := math.Abs(h[3] / h[0]); math.Abs(ratio-1.53) > 0.01 {
+		t.Fatalf("|h[3]/h[0]|=%g, want about 1.53", ratio)
+	}
+
+	for k, want := range []float64{1, 100, 100} {
+		if got := cmplx.Abs(dftHalf(h, 4)[k]); math.Abs(got-want) > 1e-10 {
+			t.Fatalf("bin %d: magnitude %g, want %g", k, got, want)
+		}
 	}
 }
 
