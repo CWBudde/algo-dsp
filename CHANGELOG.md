@@ -4,6 +4,30 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `scripts/release-guard.sh` in this repository is now the canonical copy for
+  the whole module family, and `scripts/release_guard_test.go` tests it with
+  every bash on the machine, bash 3.2 of macOS included. The other
+  repositories carry a byte-identical copy: the gate warns when a copy
+  differs, and the new `sync` subcommand replaces a copy with the canonical
+  one. The new `notes vX.Y.Z` subcommand prints the release notes a tag will
+  carry.
+- The release gate fails when the changelog section of the version is empty,
+  and warns about changelog sections whose version was never tagged. A heading
+  that says "never tagged" is exempt; the sections for v0.14.0 and v0.1.0 are
+  marked that way.
+
+### Fixed
+
+- The tag message of `just tag-release` holds the release notes. The notes
+  ended at the first heading after the version heading, which is the `###`
+  subsection directly below it, so they were always empty; the v0.17.0 tag
+  carries only its version line. They now end at the next heading of the same
+  or a higher level.
+- The gate no longer prints "Sibling dependencies are behind their latest
+  tags" when the siblings are current and a different check failed.
+
 ## [v0.17.0] - 2026-12-19
 
 ### Added
