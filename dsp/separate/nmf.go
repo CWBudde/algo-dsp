@@ -770,8 +770,69 @@ func betaDivPositive(x, y, beta float64) float64 {
 		d := x - y
 
 		return 0.5 * d * d
+	}
+
+	switch {
+	case math.Abs(beta) < betaLimitRange:
+		return betaDivNearIS(x, y, beta)
+	case math.Abs(beta-1) < betaLimitRange:
+		return betaDivNearKL(x, y, beta)
 	default:
 		return (math.Pow(x, beta) + (beta-1)*math.Pow(y, beta) - beta*x*math.Pow(y, beta-1)) / (beta * (beta - 1))
+	}
+}
+
+// betaLimitRange is the distance of β from 0 and 1 below which the direct
+// formula of d_β is replaced: there it is 0/0 and amplifies rounding errors
+// by 1/|β(β−1)|.
+const betaLimitRange = 0.1
+
+// betaDivNearIS returns d_β(x|y) for β near but not at 0, as
+//
+//	y^β·(L·φ(β·L) − (x−y)/y) / (β−1),  L = log(x/y),  φ(z) = (e^z − 1)/z
+//
+// which is the direct formula with the division by β carried out and tends
+// to the Itakura–Saito divergence. The true value is non-negative, so a
+// negative result is rounding and is returned as 0.
+func betaDivNearIS(x, y, beta float64) float64 {
+	l := logRatio(x, y)
+
+	return max(0, math.Pow(y, beta)*(l*expm1Ratio(beta*l)-(x-y)/y)/(beta-1))
+}
+
+// betaDivNearKL returns d_β(x|y) for β near but not at 1, as
+//
+//	y^(β−1)·(x·L·φ((β−1)·L) − (x−y)) / β
+//
+// which is the direct formula with the division by β−1 carried out and
+// tends to the Kullback–Leibler divergence; see [betaDivNearIS].
+func betaDivNearKL(x, y, beta float64) float64 {
+	l := logRatio(x, y)
+
+	return max(0, math.Pow(y, beta-1)*(x*l*expm1Ratio((beta-1)*l)-(x-y))/beta)
+}
+
+// expm1Ratio returns (e^z − 1)/z, and 1 at z = 0.
+func expm1Ratio(z float64) float64 {
+	if z == 0 {
+		return 1
+	}
+
+	return math.Expm1(z) / z
+}
+
+// logRatio returns log(x/y) for positive finite x and y, accurately also for
+// x ≈ y and when x/y leaves the normal floating-point range.
+func logRatio(x, y float64) float64 {
+	r := x / y
+
+	switch {
+	case r > 0.5 && r < 2:
+		return math.Log1p((x - y) / y)
+	case r < 0x1p-1022 || r > math.MaxFloat64:
+		return math.Log(x) - math.Log(y)
+	default:
+		return math.Log(r)
 	}
 }
 
