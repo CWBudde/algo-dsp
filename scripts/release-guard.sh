@@ -223,16 +223,19 @@ cmd_gate() {
 		ok "on $branch"
 	fi
 
-	if git rev-parse --verify --quiet "origin/${branch}" >/dev/null; then
-		if [ "$(git rev-parse HEAD)" != "$(git rev-parse "origin/${branch}")" ]; then
-			fail "HEAD differs from origin/${branch} — push or pull first"
-		else
-			ok "in sync with origin/${branch}"
-		fi
-	else
+	# Ask origin itself, not refs/remotes/origin: the fetch above does not prune,
+	# so a branch deleted on origin still has its old ref in this clone.
+	local remote_head
+	if ! remote_head=$(git ls-remote origin "refs/heads/${branch}"); then
+		fail "could not read ${branch} from origin"
+	elif [ -z "$remote_head" ]; then
 		# Nothing to compare with is not the same as in sync: the tag would
 		# publish commits that no branch on origin has.
 		fail "origin/${branch} does not exist — push the branch first"
+	elif [ "$(git rev-parse HEAD)" != "${remote_head%%[[:space:]]*}" ]; then
+		fail "HEAD differs from origin/${branch} — push or pull first"
+	else
+		ok "in sync with origin/${branch}"
 	fi
 
 	# --- tag does not already exist --------------------------------------
