@@ -15,7 +15,8 @@ import (
 // The paper states its constants for fs = 8 kHz and a hop of R = 128 samples
 // (16 ms, Sec. II-A, Sec. VI). Per-frame recursion constants are converted to
 // other hops so that their time constants in seconds stay the same; window
-// lengths are given in seconds and converted to frames.
+// lengths are given in seconds and converted to frames. The cap 0.3 of α_min
+// is the exception and stays 0.3 at every hop (see MinSmoothing).
 
 const (
 	// minStatRefHop is the hop of the paper, R/fs = 128/8000 s (Sec. II-A).
@@ -37,11 +38,13 @@ const (
 	minStatQInvMax = 0.5
 	// minStatAv is a_v of B_c below (23).
 	minStatAv = 2.12
-	// minStatMinSmoothingMax is the largest α_min of Sec. III-B and (12) at
-	// the reference hop.
+	// minStatMinSmoothingMax is the largest α_min of Sec. III-B and (12), at
+	// every hop.
 	minStatMinSmoothingMax = 0.3
 	// minStatFloor keeps the divisions by σ̂²_N in (11) and (23) finite for
-	// silent bins; σ̂⁴_N of this floor is still a normal float64.
+	// silent bins. It also sets the lower end of the scale invariance: noise
+	// below it is not tracked in proportion (P² of (21) turns subnormal
+	// below ~1.5e-154 as well).
 	minStatFloor = 1e-150
 )
 
@@ -71,9 +74,19 @@ type MinimumStatisticsConfig struct {
 	// updates the estimate only in the inner frames of a subwindow.
 	Subwindows int
 	// MinSmoothing is the lower limit α_min of the smoothing parameter
-	// (Sec. III-B, (12)), in (0, 0.3^(HopSeconds/16 ms)]. Zero selects the
-	// upper end, which is the paper's choice for an overall SNR of 20.8 dB or
-	// less. [MinSmoothingForSNR] computes (12) for a known SNR.
+	// (Sec. III-B, (12)), in (0, 0.3]. Zero selects 0.3, the paper's choice
+	// for an overall SNR of 20.8 dB or less at its 16 ms hop.
+	// [MinSmoothingForSNR] computes (12) for a known SNR.
+	//
+	// The paper gives one configuration (16 ms); that the cap 0.3 does not
+	// depend on the hop is this implementation's choice. The cap limits the
+	// variance of P per frame and thus of the bias compensation (Sec. III-B),
+	// a per-frame property, whereas (12) already carries the hop as a time
+	// constant. A cap converted like the time constants, 0.3^(hop/16 ms),
+	// measured with a +10 dB step of exponential periodograms: 70 % of the new
+	// floor after ~3.2 s at a 32 ms hop and ~10–11 s at 64 ms (90 % not within
+	// 20 s), against ~1.6–1.7 s with the cap 0.3 at both hops, which also
+	// reads 1–5 % closer to the stationary level there.
 	//
 	// The limit also keeps the tracker able to follow a rising noise floor.
 	// After a rise, (11) drives α̂ towards zero, and with it β = α̂² of
@@ -96,7 +109,10 @@ type MinimumStatisticsConfig struct {
 // k ∉ {0, L/2} of a windowed FFT (Sec. II-A); DC and Nyquist bins are tracked
 // but come out biased low. The estimate settles once the first search window
 // (WindowSeconds) has passed; before that it is the bias-compensated minimum
-// of the frames seen so far.
+// of the frames seen so far. Scaling the input scales the estimate by the same
+// factor while the noise PSD lies between about 1e-150 and the largest
+// accepted power (~1.3e154); below that range the estimate is not
+// proportional to the input.
 //
 // Martin 2001, Table I, reports an average error of about 1 % for stationary
 // white noise; this implementation measures 2–8 % low in the package tests,
@@ -145,10 +161,10 @@ func NewMinimumStatistics(cfg MinimumStatisticsConfig) (*MinimumStatistics, erro
 	scale := cfg.HopSeconds / minStatRefHop
 
 	alphaMin := cfg.MinSmoothing
-	if limit := minStatMinSmoothingLimit(cfg.HopSeconds); alphaMin == 0 {
-		alphaMin = limit
-	} else if alphaMin > limit {
-		return nil, fmt.Errorf("restoration.minstat: MinSmoothing %g above %g", alphaMin, limit)
+	if alphaMin == 0 {
+		alphaMin = minStatMinSmoothingMax
+	} else if alphaMin > minStatMinSmoothingMax {
+		return nil, fmt.Errorf("restoration.minstat: MinSmoothing %g above %g", alphaMin, minStatMinSmoothingMax)
 	}
 
 	// Sec. VI: D = U·V frames. V is rounded so that D is closest to the
@@ -187,21 +203,16 @@ func NewMinimumStatistics(cfg MinimumStatisticsConfig) (*MinimumStatistics, erro
 
 // MinSmoothingForSNR returns α_min of (12), min(0.3, SNR^(−R/(0.064·fs))),
 // for an overall SNR in dB (taken as a power ratio) and a hop R/fs in seconds.
-// Deviation: the cap 0.3 is stated for the 16 ms hop and is converted like
-// the other per-frame constants, to 0.3^(hop/16 ms); (12) itself already
-// scales that way. It returns 0, which selects the cap in
+// The hop enters through (12) only: the cap 0.3 is the same at every hop
+// (this implementation's choice, see [MinimumStatisticsConfig].MinSmoothing).
+// It returns 0, which selects the cap in
 // [MinimumStatisticsConfig], for nonfinite arguments or a nonpositive hop.
 func MinSmoothingForSNR(snrDB, hopSeconds float64) float64 {
 	if !finite(snrDB) || !finite(hopSeconds) || hopSeconds <= 0 {
 		return 0
 	}
 
-	return math.Min(minStatMinSmoothingLimit(hopSeconds), math.Pow(10, -snrDB/10*hopSeconds/0.064))
-}
-
-// minStatMinSmoothingLimit is the cap 0.3 of α_min (Sec. III-B) at a hop.
-func minStatMinSmoothingLimit(hopSeconds float64) float64 {
-	return math.Pow(minStatMinSmoothingMax, hopSeconds/minStatRefHop)
+	return math.Min(minStatMinSmoothingMax, math.Pow(10, -snrDB/10*hopSeconds/0.064))
 }
 
 // Frames returns the number of accepted frames.
@@ -286,8 +297,9 @@ func (m *MinimumStatistics) Update(power []float64) error {
 		m.p2Bar[k] = beta*m.p2Bar[k] + (1-beta)*p*p
 		variance := math.Max(m.p2Bar[k]-m.pBar[k]*m.pBar[k], 0)
 
-		// (23): 1/Q_eq ≈ var/(2σ̂⁴_N(λ−1)), limited to 0.5.
-		qInv := math.Min(variance/(2*noise*noise), minStatQInvMax)
+		// (23): 1/Q_eq ≈ var/(2σ̂⁴_N(λ−1)), limited to 0.5. Dividing by σ̂²_N
+		// twice avoids the overflow of σ̂⁴_N for σ̂²_N above ~1e154.
+		qInv := math.Min(variance/noise/noise/2, minStatQInvMax)
 		qSum += qInv
 
 		q := math.Inf(1)
