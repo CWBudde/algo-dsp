@@ -58,10 +58,23 @@
 // predictor and the higher-order normal equations are singular. The recursion
 // then stops: k_m is clamped to +-1 if rounding put it slightly outside,
 // the coefficients and reflection coefficients of the stages above m are zero,
-// and Err is 0. No error is returned; this is the minimum-order solution of the
-// singular system. A reflection coefficient with |k_m| > 1 + 1e-8 means the
-// autocorrelation is not positive semi-definite and is an error
-// ([ErrNotPositiveDefinite]).
+// and Err is 0. This is the minimum-order solution of the singular system, and
+// it exists only if the remaining lags continue the recurrence
+// r[n] = -sum_{j>=1} a_j r[n-j]. They are checked; lags that do not, such as
+// [1, 1, 0], are not positive semi-definite.
+//
+// An autocorrelation that is not positive semi-definite is an error
+// ([ErrNotPositiveDefinite]). Because a small prediction error amplifies the
+// rounding of the lags, the test allows for it: lags are accepted if they can
+// be positive semi-definite up to an error of 8 eps (n+1) r[0] in lag n, with
+// eps = 2^-52. With |a| the sum of the absolute coefficients of the current
+// predictor, that gives the condition
+//
+//	|k_m| E_{m-1} <= E_{m-1} + 16 eps (m+1) |a|^2 r[0]
+//
+// and the same margin for the remaining lags. Lags with larger errors, for
+// example sums over 1e5 samples or more of a very smooth block, can still be
+// rejected if the autocorrelation is close to singular.
 //
 // # Filters
 //

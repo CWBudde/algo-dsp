@@ -16,8 +16,9 @@ var (
 	// needed.
 	ErrInvalidInput = errors.New("lpc: invalid input")
 	// ErrNotPositiveDefinite reports an autocorrelation with r[0] <= 0
-	// (including a silent signal) or a reflection coefficient of magnitude
-	// above 1.
+	// (including a silent signal), a reflection coefficient of magnitude
+	// above 1, or lags that contradict an exact prediction by the lags before
+	// them.
 	ErrNotPositiveDefinite = errors.New("lpc: autocorrelation is not positive definite")
 	// ErrShortDst reports a destination slice shorter than required.
 	ErrShortDst = errors.New("lpc: destination too short")

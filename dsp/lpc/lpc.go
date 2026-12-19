@@ -9,9 +9,9 @@ const (
 	// singularTolerance is the prediction-error power, relative to r[0], at
 	// or below which the recursion treats the autocorrelation as singular.
 	singularTolerance = 1e-12
-	// reflectionTolerance is how far above 1 a reflection coefficient may
-	// lie, from rounding, before the autocorrelation is rejected.
-	reflectionTolerance = 1e-8
+	// lagTolerance is the error, per lag index and relative to r[0], that the
+	// lags are allowed to carry: 8 machine epsilons. See definiteMargin.
+	lagTolerance = 8 * 0x1p-52
 )
 
 // Model is a linear predictor of order p = len(A)-1. See the package
@@ -36,8 +36,9 @@ func (m Model) Order() int { return len(m.A) - 1 }
 // from the autocorrelation lags r[0..order] (further lags are ignored) and
 // returns the predictor, the reflection coefficients and the final
 // prediction-error power. order must be in 0..len(r)-1, r[0] must be > 0 and
-// all used lags finite. A singular autocorrelation ends the recursion early
-// as described in the package documentation.
+// all used lags finite. A singular autocorrelation ends the recursion early,
+// and one that is not positive semi-definite beyond rounding is rejected with
+// [ErrNotPositiveDefinite], both as described in the package documentation.
 func LevinsonDurbin(r []float64, order int) (Model, error) {
 	if order < 0 || order >= len(r) {
 		return Model{}, fmt.Errorf("%w: order %d with %d lags", ErrInvalidOrder, order, len(r))
@@ -94,7 +95,7 @@ func LevinsonDurbinInto(a, k, r []float64) (float64, error) {
 		km := -acc / e
 
 		if math.Abs(km) > 1 {
-			if math.Abs(km) > 1+reflectionTolerance {
+			if !((math.Abs(acc)-e)/r[0] <= definiteMargin(a[:m], m)) {
 				return 0, fmt.Errorf("%w: |k_%d| = %g", ErrNotPositiveDefinite, m, math.Abs(km))
 			}
 
@@ -107,11 +108,90 @@ func LevinsonDurbinInto(a, k, r []float64) (float64, error) {
 		e *= 1 - km*km
 		if e <= singularTolerance*r[0] {
 			// Exact prediction at order m; higher stages stay zero.
-			return 0, nil
+			return 0, checkSingular(a[:m+1], k[m:p], r[:p+1], e)
 		}
 	}
 
 	return e, nil
+}
+
+// definiteMargin returns how far, relative to r[0], the cross term of two
+// shifted copies of the prediction-error filter a may exceed their error power
+// before the autocorrelation counts as not positive semi-definite. lag is the
+// highest lag involved.
+//
+// Let T be the Toeplitz matrix of the lags, q = a'Ta the error power of a and
+// c = u'Tv the cross term of two shifts u, v of a. If T is positive
+// semi-definite, |c| <= q (Cauchy-Schwarz). If it is so only after changing
+// every lag by at most d*r[0], q and c change by at most d*r[0]*|a|^2 each,
+// with |a| the sum of the absolute values, so |c| <= q + 2*d*r[0]*|a|^2. A
+// larger |c| therefore proves the lags inconsistent beyond an error d.
+//
+// d grows with the lag: cos(w*k) computed in floating point is off by up to
+// about pi*k/2 machine epsilons, because the rounding of w*k is, and the sums
+// of the recursion have up to k+1 terms.
+func definiteMargin(a []float64, lag int) float64 {
+	norm := 0.0
+	for _, v := range a {
+		norm += math.Abs(v)
+	}
+
+	return 2 * lagTolerance * float64(lag+1) * norm * norm
+}
+
+// checkSingular checks the lags r[m+1..p] that the recursion has not used when
+// it stops at order m = len(a)-1 with the error power e. The residual of the
+// predictor has the autocorrelation
+//
+//	c[l] = sum_{i,j} a_i a_j r[|l+i-j|]
+//
+// and in a positive semi-definite autocorrelation |c[l]| <= c[0], which is zero
+// up to rounding here. This is equivalent to the remaining lags following the
+// recurrence r[n] = -sum_{j>=1} a_j r[n-j]. scratch, of length p-m, is zeroed on
+// return.
+func checkSingular(a, scratch, r []float64, e float64) error {
+	m := len(a) - 1
+	if len(scratch) == 0 {
+		return nil
+	}
+
+	defer clear(scratch)
+
+	power := 0.0
+
+	for h := range a {
+		// g is lag h of the autocorrelation of a.
+		g := 0.0
+		for i, v := range a[:len(a)-h] {
+			g += v * a[i+h]
+		}
+
+		if h == 0 {
+			power = g
+		} else {
+			power += 2 * g * (r[h] / r[0])
+		}
+
+		for i := range scratch {
+			l := i + 1
+
+			scratch[i] += g * (r[max(l-h, h-l)] / r[0])
+			if h > 0 {
+				scratch[i] += g * (r[l+h] / r[0])
+			}
+		}
+	}
+
+	power = max(power, e/r[0])
+
+	for i, c := range scratch {
+		lag := m + 1 + i
+		if !(math.Abs(c)-power <= definiteMargin(a, lag)) {
+			return fmt.Errorf("%w: r[%d] contradicts the exact prediction at order %d", ErrNotPositiveDefinite, lag, m)
+		}
+	}
+
+	return nil
 }
 
 // stepUp applies stage m of the step-up recursion to a[1..m-1] in place and
@@ -220,7 +300,9 @@ func Synthesize(dst, e, a []float64) error {
 		return err
 	}
 
+	// The reciprocal of a tiny a[0] overflows although the quotients may not.
 	inv := 1 / a[0]
+	divide := math.IsInf(inv, 0)
 
 	for n := range e {
 		acc := e[n]
@@ -228,7 +310,11 @@ func Synthesize(dst, e, a []float64) error {
 			acc -= a[k] * dst[n-k]
 		}
 
-		dst[n] = acc * inv
+		if divide {
+			dst[n] = acc / a[0]
+		} else {
+			dst[n] = acc * inv
+		}
 	}
 
 	return nil
