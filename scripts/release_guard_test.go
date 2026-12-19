@@ -1,0 +1,364 @@
+// Package scripts holds no Go code of its own. It exists for this test of
+// release-guard.sh, the release guard that every repository of the family
+// carries a copy of.
+//
+// The test runs the script with every bash it finds. That matters on macOS,
+// whose /bin/bash is version 3.2: the script once used a construct bash 3.2
+// cannot parse, and nothing noticed because the copies were only ever run
+// under bash 5.
+package scripts
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const guardName = "release-guard.sh"
+
+// guardPath returns the absolute path of the script under test.
+func guardPath(t *testing.T) string {
+	t.Helper()
+
+	path, err := filepath.Abs(guardName)
+	if err != nil {
+		t.Fatalf("resolve %s: %v", guardName, err)
+	}
+
+	return path
+}
+
+// shells returns every distinct bash on this machine: the one on PATH and
+// /bin/bash. On macOS the second one is bash 3.2.
+func shells(t *testing.T) []string {
+	t.Helper()
+
+	var found []string
+
+	seen := map[string]bool{}
+
+	for _, candidate := range []string{"bash", "/bin/bash"} {
+		path, err := exec.LookPath(candidate)
+		if err != nil {
+			continue
+		}
+
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil || seen[resolved] {
+			continue
+		}
+
+		seen[resolved] = true
+
+		found = append(found, path)
+	}
+
+	if len(found) == 0 {
+		t.Skip("no bash found")
+	}
+
+	return found
+}
+
+// run executes a command in dir and returns its standard output, its standard
+// error and its exit code.
+func run(t *testing.T, dir string, env []string, name string, args ...string) (string, string, int) {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	cmd.Env = append(os.Environ(), env...)
+
+	err := cmd.Run()
+
+	var exit *exec.ExitError
+
+	switch {
+	case err == nil:
+		return stdout.String(), stderr.String(), 0
+	case errors.As(err, &exit):
+		return stdout.String(), stderr.String(), exit.ExitCode()
+	default:
+		t.Fatalf("run %s %v: %v", name, args, err)
+
+		return "", "", -1
+	}
+}
+
+// mustRun executes a command in dir and fails the test when it does not
+// succeed.
+func mustRun(t *testing.T, dir, name string, args ...string) {
+	t.Helper()
+
+	stdout, stderr, code := run(t, dir, nil, name, args...)
+	if code != 0 {
+		t.Fatalf("%s %v: exit %d\n%s%s", name, args, code, stdout, stderr)
+	}
+}
+
+// writeFile writes content to dir/name.
+func writeFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+
+	err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600)
+	if err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+}
+
+// call sources the script and calls one of its functions in dir.
+func call(t *testing.T, shell, dir string, env []string, function string, args ...string) (string, string, int) {
+	t.Helper()
+
+	argv := append([]string{"-c", `source "$1"; shift; "$@"`, "_", guardPath(t), function}, args...)
+
+	return run(t, dir, env, shell, argv...)
+}
+
+func TestReleaseGuardParses(t *testing.T) {
+	for _, shell := range shells(t) {
+		t.Run(shell, func(t *testing.T) {
+			_, stderr, code := run(t, ".", nil, shell, "-n", guardPath(t))
+			if code != 0 {
+				t.Fatalf("%s cannot parse %s:\n%s", shell, guardName, stderr)
+			}
+		})
+	}
+}
+
+func TestReleaseGuardUsage(t *testing.T) {
+	for _, shell := range shells(t) {
+		t.Run(shell, func(t *testing.T) {
+			_, stderr, code := run(t, t.TempDir(), nil, shell, guardPath(t))
+			if code != 2 {
+				t.Fatalf("exit code = %d, want 2", code)
+			}
+
+			for _, subcommand := range []string{"deps", "unreleased", "gate", "tag", "notes", "sync"} {
+				if !strings.Contains(stderr, subcommand) {
+					t.Errorf("usage does not name %q:\n%s", subcommand, stderr)
+				}
+			}
+		})
+	}
+}
+
+func TestReleaseGuardNotes(t *testing.T) {
+	long := "## [v0.8.0]\n\n" + strings.Repeat("- entry\n", 60) + "\n## [v0.7.0]\n\n- old\n"
+
+	tests := []struct {
+		name      string
+		changelog string
+		version   string
+		want      string
+	}{
+		{
+			name: "keeps the subsections of the release",
+			changelog: "# Changelog\n\n## [Unreleased]\n\n## [v0.8.0] - 2026-01-02\n\n" +
+				"### Added\n\n- one\n\n### Fixed\n\n- two\n\n## [v0.7.0]\n\n- old\n",
+			version: "v0.8.0",
+			want:    "### Added\n\n- one\n\n### Fixed\n\n- two",
+		},
+		{
+			name:      "runs to the end of the file for the last section",
+			changelog: "## [v0.8.0]\n\n- new\n\n## [v0.7.0]\n\n### Added\n\n- old\n",
+			version:   "v0.7.0",
+			want:      "### Added\n\n- old",
+		},
+		{
+			name:      "does not take a release candidate for the release",
+			changelog: "## 0.8.0-rc1\n\n- candidate\n\n## 0.8.0\n\n- final\n",
+			version:   "v0.8.0",
+			want:      "- final",
+		},
+		{
+			name:      "does not take a longer version for the release",
+			changelog: "## 0.8.0.1\n\n- other\n\n## 0.8.0\n\n- final\n",
+			version:   "v0.8.0",
+			want:      "- final",
+		},
+		{
+			name:      "matches the heading without regard to case",
+			changelog: "## [V0.8.0]\n\n- shouted\n",
+			version:   "v0.8.0",
+			want:      "- shouted",
+		},
+		{
+			name:      "accepts a version without the v",
+			changelog: "## [v0.8.0]\n\n- plain\n",
+			version:   "0.8.0",
+			want:      "- plain",
+		},
+		{
+			name: "handles version headings one level down",
+			changelog: "## 2026\n\n### [v0.8.0]\n\n#### Added\n\n- deep\n\n" +
+				"### [v0.7.0]\n\n- old\n\n## 2025\n",
+			version: "v0.8.0",
+			want:    "#### Added\n\n- deep",
+		},
+		{
+			name:      "stops at a higher heading",
+			changelog: "## 2026\n\n### [v0.8.0]\n\n- deep\n\n## 2025\n\n- other year\n",
+			version:   "v0.8.0",
+			want:      "- deep",
+		},
+		{
+			name:      "prints at most 40 lines",
+			changelog: long,
+			version:   "v0.8.0",
+			want:      strings.TrimSpace(strings.Repeat("- entry\n", 39)),
+		},
+	}
+
+	for _, shell := range shells(t) {
+		for _, test := range tests {
+			t.Run(shell+"/"+test.name, func(t *testing.T) {
+				dir := t.TempDir()
+				writeFile(t, dir, "CHANGELOG.md", test.changelog)
+
+				stdout, stderr, code := run(t, dir, nil, shell, guardPath(t), "notes", test.version)
+				if code != 0 {
+					t.Fatalf("exit code = %d, want 0\n%s", code, stderr)
+				}
+
+				if got := strings.TrimSpace(stdout); got != test.want {
+					t.Errorf("notes = %q, want %q", got, test.want)
+				}
+			})
+		}
+	}
+}
+
+func TestReleaseGuardNotesFailsWithoutNotes(t *testing.T) {
+	tests := []struct {
+		name      string
+		changelog string
+	}{
+		{name: "no section for the version", changelog: "## [v0.7.0]\n\n- old\n"},
+		{name: "an empty section", changelog: "## [v0.8.0]\n\n## [v0.7.0]\n\n- old\n"},
+		{name: "no changelog", changelog: ""},
+	}
+
+	for _, shell := range shells(t) {
+		for _, test := range tests {
+			t.Run(shell+"/"+test.name, func(t *testing.T) {
+				dir := t.TempDir()
+				if test.changelog != "" {
+					writeFile(t, dir, "CHANGELOG.md", test.changelog)
+				}
+
+				stdout, _, code := run(t, dir, nil, shell, guardPath(t), "notes", "v0.8.0")
+				if code == 0 {
+					t.Fatalf("exit code = 0, want a failure; output:\n%s", stdout)
+				}
+			})
+		}
+	}
+}
+
+func TestReleaseGuardUntaggedSections(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found")
+	}
+
+	changelog := "# Changelog\n\n## [Unreleased]\n\n" +
+		"## [v0.3.0]\n\n- being released\n\n" +
+		"## [v0.2.0] - 2026-02-01\n\n- written, never tagged\n\n" +
+		"## [v0.1.5] — never tagged\n\n- known gap\n\n" +
+		"## [v0.1.0]\n\n- tagged\n"
+
+	for _, shell := range shells(t) {
+		t.Run(shell, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, "CHANGELOG.md", changelog)
+
+			mustRun(t, dir, "git", "init", "--quiet")
+			mustRun(t, dir, "git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+				"-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "--message", "init")
+			mustRun(t, dir, "git", "tag", "v0.1.0")
+
+			stdout, stderr, code := call(t, shell, dir, nil, "untagged_sections", "v0.3.0")
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0\n%s", code, stderr)
+			}
+
+			if got := strings.Fields(stdout); len(got) != 1 || got[0] != "v0.2.0" {
+				t.Errorf("untagged sections = %q, want [v0.2.0]", got)
+			}
+		})
+	}
+}
+
+// TestReleaseGuardSync plays a repository whose copy of the script has drifted:
+// the gate's check reports the difference, sync removes it.
+func TestReleaseGuardSync(t *testing.T) {
+	for _, tool := range []string{"curl", "go"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not found", tool)
+		}
+	}
+
+	canonical, err := os.ReadFile(guardPath(t))
+	if err != nil {
+		t.Fatalf("read %s: %v", guardName, err)
+	}
+
+	for _, shell := range shells(t) {
+		t.Run(shell, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, "go.mod", "module example.com/consumer\n\ngo 1.24\n")
+
+			stale := filepath.Join(dir, guardName)
+
+			err := os.WriteFile(stale, append(canonical, []byte("\n# drifted\n")...), 0o700)
+			if err != nil {
+				t.Fatalf("write the stale copy: %v", err)
+			}
+
+			env := []string{"RELEASE_GUARD_CANONICAL_URL=file://" + guardPath(t)}
+			check := []string{"-c", `source "$1"; check_canonical`, "_", stale}
+
+			stdout, stderr, code := run(t, dir, env, shell, check...)
+			if code != 0 || !strings.Contains(stdout, "differs from the canonical copy") {
+				t.Fatalf("check of the stale copy: exit %d, output:\n%s%s", code, stdout, stderr)
+			}
+
+			stdout, stderr, code = run(t, dir, env, shell, stale, "sync")
+			if code != 0 {
+				t.Fatalf("sync: exit %d, output:\n%s%s", code, stdout, stderr)
+			}
+
+			synced, err := os.ReadFile(stale)
+			if err != nil {
+				t.Fatalf("read the synced copy: %v", err)
+			}
+
+			if !bytes.Equal(synced, canonical) {
+				t.Fatal("the synced copy differs from the canonical one")
+			}
+
+			info, err := os.Stat(stale)
+			if err != nil {
+				t.Fatalf("stat the synced copy: %v", err)
+			}
+
+			if info.Mode().Perm()&0o100 == 0 {
+				t.Errorf("the synced copy is not executable: %v", info.Mode())
+			}
+
+			stdout, stderr, code = run(t, dir, env, shell, check...)
+			if code != 0 || !strings.Contains(stdout, "matches the canonical copy") {
+				t.Fatalf("check of the synced copy: exit %d, output:\n%s%s", code, stdout, stderr)
+			}
+		})
+	}
+}

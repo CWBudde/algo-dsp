@@ -299,8 +299,15 @@ just tag-release v0.8.0       # runs every precondition, then tags and pushes
 
 It refuses to tag when the tree is dirty, when `HEAD` is not a pushed default branch, when the tag
 already exists or does not sort after the current one, when siblings are stale, when
-`CHANGELOG.md` has no section for the version, or when the exported API changed
-incompatibly without the version reflecting it.
+`CHANGELOG.md` has no section for the version or an empty one, or when the exported API changed
+incompatibly without the version reflecting it. `scripts/release-guard.sh notes v0.8.0` prints the
+release notes the tag will carry.
+
+**This repository holds the canonical copy of `scripts/release-guard.sh`.** Every other repository
+of the family carries a byte-identical copy, so the script must not depend on the repository it
+runs in. Change it here, keep `scripts/release_guard_test.go` passing (it runs the script under
+every bash on the machine, including bash 3.2 on macOS), and after the merge run
+`scripts/release-guard.sh sync` in the other repositories. Their gate warns when a copy differs.
 
 **That last rule is stricter than semver, deliberately.** Semver exempts `v0.x` — "anything
 MAY change at any time" — so `gorelease` will happily approve a _patch_ bump across a
