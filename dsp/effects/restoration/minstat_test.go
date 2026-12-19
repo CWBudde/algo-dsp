@@ -220,7 +220,12 @@ func TestMinimumStatisticsTracksSteps(t *testing.T) {
 		t.Fatalf("rise took %d frames, want ≤ D+2V = %d", rise, d+2*v)
 	}
 
-	for f := up + d + 2*v; f < frameAt(downAt); f++ {
+	// The band is checked from D+3V on. The estimate climbs one step per
+	// subwindow after the rise; the bound on the normaliser of (23)
+	// (minStatStaleNoiseRatio) removes the overcompensation that lifted the
+	// step at D+2V, which now reads 0.68 of the new level and 0.81 one
+	// subwindow later.
+	for f := up + d + 3*v; f < frameAt(downAt); f++ {
 		if m := interiorMean(est[f]); m < 0.7*high || m > 1.5*high {
 			t.Fatalf("frame %d after the rise: %.3f, want within [0.7, 1.5]·%g", f-up, m, high)
 		}
@@ -615,6 +620,70 @@ func TestMinimumStatisticsTracksStepsLongHops(t *testing.T) {
 				if m := interiorMean(est[f]); m < 0.7*high || m > 1.5*high {
 					t.Fatalf("frame %d after the rise: %.3f, want within [0.7, 1.5]·%g", f-up, m/high, high)
 				}
+			}
+		})
+	}
+}
+
+// TestMinimumStatisticsBoundsOvershoot covers the frame in which the last
+// minimum from before a rise leaves the search window. Without the bound on
+// the normaliser of (23) (minStatStaleNoiseRatio) every stored minimum since
+// the rise is overcompensated, and that one frame reads 21–94× the new level
+// in single bins (5–26× averaged over the bins) for the +20 dB and the
+// silence cases below; with the bound it is 2.5–6.5× (1.1–1.4×). The limits
+// hold for every frame and every interior bin after the step.
+func TestMinimumStatisticsBoundsOvershoot(t *testing.T) {
+	const (
+		stepAt   = 15.0 // seconds
+		binLimit = 10.0 // single bin, estimate / true PSD
+		avgLimit = 2.0  // mean over the interior bins
+	)
+
+	for _, tc := range []struct {
+		name      string
+		low, high float64
+		hop       int
+	}{
+		{"plus20dB_R64", 1, 100, 64},
+		{"plus20dB_R128", 1, 100, 128},
+		{"plus20dB_R256", 1, 100, 256},
+		{"plus20dB_R512", 1, 100, 512},
+		{"plus10dB_R128", 1, 10, 128},
+		{"silence_R128", 0, 1, 128},
+		{"silence_R512", 0, 1, 512},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gain := func(i int) float64 {
+				if float64(i)/minStatTestRate >= stepAt {
+					return math.Sqrt(tc.high)
+				}
+
+				return math.Sqrt(tc.low)
+			}
+
+			worstBin, worstAvg, at := 0.0, 0.0, 0
+
+			for seed := uint64(101); seed <= 103; seed++ {
+				frames := minStatPeriodograms(t, seed, 2*tc.hop, tc.hop, 2*stepAt, gain)
+				cfg := MinimumStatisticsConfig{Bins: tc.hop + 1, HopSeconds: float64(tc.hop) / minStatTestRate}
+				est := minStatRun(t, cfg, frames)
+				up := int(stepAt / cfg.HopSeconds)
+
+				for f := up; f < len(est); f++ {
+					worstAvg = math.Max(worstAvg, interiorMean(est[f])/tc.high)
+
+					for _, v := range est[f][1 : len(est[f])-1] {
+						if v/tc.high > worstBin {
+							worstBin, at = v/tc.high, f-up
+						}
+					}
+				}
+			}
+
+			t.Logf("largest estimate / true PSD: %.2f in one bin (frame +%d), %.2f over the bins", worstBin, at, worstAvg)
+
+			if worstBin > binLimit || worstAvg > avgLimit {
+				t.Fatalf("overshoot %.2f× in one bin, %.2f× over the bins; want ≤ %g× and ≤ %g×", worstBin, worstAvg, binLimit, avgLimit)
 			}
 		})
 	}
