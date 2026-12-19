@@ -229,6 +229,10 @@ cmd_gate() {
 		else
 			ok "in sync with origin/${branch}"
 		fi
+	else
+		# Nothing to compare with is not the same as in sync: the tag would
+		# publish commits that no branch on origin has.
+		fail "origin/${branch} does not exist — push the branch first"
 	fi
 
 	# --- tag does not already exist --------------------------------------

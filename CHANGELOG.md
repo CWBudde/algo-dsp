@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `scripts/release-guard.sh`: the release gate fails when the default branch
+  does not exist on `origin`. It used to skip the comparison with the remote
+  branch without a word, so an unpushed branch could be tagged.
+
 ## [v0.18.0] - 2026-12-19
 
 ### Added
