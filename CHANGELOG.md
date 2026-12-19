@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [v0.18.0] - 2026-12-19
+
 ### Added
 
 - `measure/modal`: `Fit` finds exponentially decaying sinusoids shared by
