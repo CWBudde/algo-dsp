@@ -231,6 +231,34 @@ func TestReleaseGuardNotes(t *testing.T) {
 			want:      "- real",
 		},
 		{
+			name: "keeps a shorter fence inside a longer one in the block",
+			changelog: "## [v0.8.0]\n\n````md\n```sh\n# a comment\n```\n# still inside\n````\n\n- after\n\n" +
+				"## [v0.7.0]\n\n- old\n",
+			version: "v0.8.0",
+			want:    "````md\n```sh\n# a comment\n```\n# still inside\n````\n\n- after",
+		},
+		{
+			name: "keeps a backtick fence inside a tilde fence in the block",
+			changelog: "## [v0.8.0]\n\n~~~md\n```\n# a comment\n~~~\n\n- after\n\n" +
+				"## [v0.7.0]\n\n- old\n",
+			version: "v0.8.0",
+			want:    "~~~md\n```\n# a comment\n~~~\n\n- after",
+		},
+		{
+			name: "sees an indented fence",
+			changelog: "## [v0.8.0]\n\n- item\n\n  ```sh\n# a comment\n  ```\n\n- after\n\n" +
+				"## [v0.7.0]\n\n- old\n",
+			version: "v0.8.0",
+			want:    "- item\n\n  ```sh\n# a comment\n  ```\n\n- after",
+		},
+		{
+			name: "does not take a fence with text behind it for the end of the block",
+			changelog: "## [v0.8.0]\n\n```sh\n``` not the end\n# a comment\n```\n\n- after\n\n" +
+				"## [v0.7.0]\n\n- old\n",
+			version: "v0.8.0",
+			want:    "```sh\n``` not the end\n# a comment\n```\n\n- after",
+		},
+		{
 			name:      "prints at most 40 lines",
 			changelog: long,
 			version:   "v0.8.0",

@@ -398,7 +398,21 @@ cmd_gate() {
 # example does not end the notes.
 changelog_section() {
 	awk -v v="$(printf '%s' "${1#v}" | sed 's/[.]/[.]/g')" '
-      /^(```|~~~)/ {fence = !fence}
+      {
+        # A fenced code block as CommonMark defines it. It opens with three or
+        # more backticks or tildes after at most three spaces. It closes with
+        # the same character, at least as many of them, and nothing behind
+        # them, so a shorter or different fence inside the block is content.
+        s = $0; sub(/^ ? ? ?/, "", s)
+        c = substr(s, 1, 1); n = 0
+        if (c == "`" || c == "~") while (substr(s, n + 1, 1) == c) n++
+        rest = substr(s, n + 1)
+        if (!fence) {
+          if (n >= 3 && !(c == "`" && index(rest, "`"))) {fence = 1; fchar = c; flen = n}
+        } else if (c == fchar && n >= flen && rest ~ /^[ \t]*$/) {
+          fence = 0
+        }
+      }
       !f && !fence && tolower($0) ~ "^##+ *\\[?v?" tolower(v) "\\]?([^0-9.-].*)?$" {
         match($0, /^#+/); level = RLENGTH; f = 1; next
       }
