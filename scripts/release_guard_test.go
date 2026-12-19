@@ -352,6 +352,49 @@ func TestReleaseGuardUntaggedSections(t *testing.T) {
 	}
 }
 
+// TestReleaseGuardGateNeedsPushedBranch runs the gate on a default branch that
+// origin does not have yet. There is nothing to compare HEAD with, and the gate
+// must say so and refuse. Once the branch is pushed, the same tree passes.
+func TestReleaseGuardGateNeedsPushedBranch(t *testing.T) {
+	for _, tool := range []string{"git", "curl", "go"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not found", tool)
+		}
+	}
+
+	for _, shell := range shells(t) {
+		t.Run(shell, func(t *testing.T) {
+			origin, dir := t.TempDir(), t.TempDir()
+			mustRun(t, origin, "git", "init", "--quiet", "--bare")
+
+			writeFile(t, dir, "go.mod", "module example.com/consumer\n\ngo 1.24\n")
+			writeFile(t, dir, "CHANGELOG.md", "# Changelog\n\n## [v0.1.0]\n\n- first release\n")
+
+			mustRun(t, dir, "git", "init", "--quiet")
+			mustRun(t, dir, "git", "symbolic-ref", "HEAD", "refs/heads/main")
+			mustRun(t, dir, "git", "remote", "add", "origin", origin)
+			mustRun(t, dir, "git", "add", ".")
+			mustRun(t, dir, "git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+				"-c", "commit.gpgsign=false", "commit", "--quiet", "--message", "init")
+
+			env := []string{"RELEASE_GUARD_CANONICAL_URL=file://" + guardPath(t)}
+
+			stdout, stderr, code := run(t, dir, env, shell, guardPath(t), "gate", "v0.1.0")
+			if code == 0 || !strings.Contains(stdout, "origin/main does not exist") {
+				t.Errorf("gate on an unpushed branch: exit %d, want a failure that names origin/main; output:\n%s%s",
+					code, stdout, stderr)
+			}
+
+			mustRun(t, dir, "git", "push", "--quiet", "origin", "main")
+
+			stdout, stderr, code = run(t, dir, env, shell, guardPath(t), "gate", "v0.1.0")
+			if code != 0 || !strings.Contains(stdout, "in sync with origin/main") {
+				t.Errorf("gate on the pushed branch: exit %d, want 0; output:\n%s%s", code, stdout, stderr)
+			}
+		})
+	}
+}
+
 // TestReleaseGuardSync plays a repository whose copy of the script has drifted:
 // the gate's check reports the difference, sync removes it.
 func TestReleaseGuardSync(t *testing.T) {
