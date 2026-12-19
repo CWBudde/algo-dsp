@@ -118,3 +118,19 @@ func TestDRREdgeCases(t *testing.T) {
 		t.Errorf("pure impulse: DRR = %v, %v; want +Inf, nil", got, err)
 	}
 }
+
+// A finite window longer than the IR covers all of it: no reverberant part,
+// +Inf, however large the window (the sample count must not overflow int).
+func TestDRRHugeWindow(t *testing.T) {
+	t.Parallel()
+
+	a := NewAnalyzer(48000)
+	h := []float64{0, 1, 0.5, 0.25}
+
+	for _, w := range []float64{1e6, 1e300, math.MaxFloat64} {
+		got, err := a.DRR(h, w)
+		if err != nil || !math.IsInf(got, 1) {
+			t.Errorf("DRR(window %g ms) = %v, %v; want +Inf, nil", w, got, err)
+		}
+	}
+}

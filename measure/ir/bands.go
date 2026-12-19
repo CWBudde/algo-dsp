@@ -78,15 +78,20 @@ func (a *Analyzer) AnalyzeBands(ir []float64, b *bank.Bank, opts ...DecayOption)
 
 	cfg := applyDecayOptions(opts)
 
+	// One band at a time through one reused buffer, so the workspace is
+	// proportional to len(ir), not to len(ir) times the number of bands. The
+	// filtering is that of b.ProcessBlock (LP, then HP, from a reset state).
 	b.Reset()
-	outputs := b.ProcessBlock(ir)
-	b.Reset()
+	defer b.Reset()
 
 	bands := b.Bands()
 	result := make([]BandMetrics, len(bands))
+	sig := make([]float64, len(ir))
 
 	for i, band := range bands {
-		sig := outputs[i]
+		copy(sig, ir)
+		band.LP.ProcessBlock(sig)
+		band.HP.ProcessBlock(sig)
 
 		m, err := a.Analyze(sig)
 		if err != nil {

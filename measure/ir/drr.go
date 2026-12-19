@@ -43,7 +43,9 @@ func (a *Analyzer) DRR(ir []float64, windowMs float64) (float64, error) {
 		return 0, ErrNoEnergy
 	}
 
-	w := int(math.Round(windowMs * 1e-3 * a.SampleRate))
+	// Clamped to len(ir) before the int conversion: a window covering the
+	// whole IR gives +Inf below, however large it is.
+	w := secondsToSamples(windowMs*1e-3, a.SampleRate, len(ir))
 	lo := max(0, peak-w)
 	hi := min(len(ir), peak+w+1)
 

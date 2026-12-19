@@ -467,6 +467,125 @@ func TestLundebyDigitalSilenceTail(t *testing.T) {
 	}
 }
 
+// Zero-padding a noisy IR (to a power of two, say) must not change its
+// analysis: the zeros are not a silent tail of the decay, the noise plateau
+// before them is the floor.
+func TestLundebyZeroPaddedNoisyIR(t *testing.T) {
+	t.Parallel()
+
+	const fs = 48000.0
+
+	a := NewAnalyzer(fs)
+
+	for _, c := range noisyCases() {
+		t.Run(c.name(), func(t *testing.T) {
+			t.Parallel()
+
+			h := makeNoisyDecay(fs, c.t60, c.floorDB, noisyDuration(c.t60, c.floorDB), c.seed)
+			padded := append(append([]float64(nil), h...), make([]float64, len(h)/2)...)
+
+			want, err := a.Lundeby(h)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := a.Lundeby(padded)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got != want {
+				t.Errorf("padded Lundeby = %+v, want %+v", got, want)
+			}
+
+			wantDT, _, err := a.CompensatedDecayTimes(h)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			gotDT, _, err := a.CompensatedDecayTimes(padded)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if gotDT != wantDT {
+				t.Errorf("padded CompensatedDecayTimes = %+v, want %+v", gotDT, wantDT)
+			}
+		})
+	}
+}
+
+// A noiseless decay shorter than the 30 ms averaging interval, followed by
+// digital silence, is still a decay.
+func TestLundebyShortSilentTailDecay(t *testing.T) {
+	t.Parallel()
+
+	const (
+		fs  = 48000.0
+		t60 = 0.02
+	)
+
+	a := NewAnalyzer(fs)
+
+	for _, dur := range []float64{0.010, 0.015, 0.020} {
+		t.Run(fmt.Sprintf("%.0fms", 1000*dur), func(t *testing.T) {
+			t.Parallel()
+
+			h := makeNoisyDecay(fs, t60, math.Inf(-1), dur, 21)
+			h = append(h, make([]float64, int(0.1*fs))...)
+
+			res, err := a.Lundeby(h)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Tolerance 20 %: at 10 ms the fit has two 5 ms intervals. The
+			// direct sound of makeNoisyDecay (energy 25 at index 0) lifts the
+			// first one by about 1.4 dB against a reverberant energy of
+			// about 67, which steepens the slope by about 9 %; and the
+			// Gaussian fine structure leaves about 70 samples carrying each
+			// interval mean (the decay within it), a spread of about 7 %
+			// (1σ) for the two-point slope.
+			if want := -60 / t60; math.Abs(res.DecaySlope-want) > 0.20*math.Abs(want) {
+				t.Errorf("DecaySlope = %.1f dB/s, want %.1f ± 20 %%", res.DecaySlope, want)
+			}
+
+			if want := int(math.Round(dur * fs)); res.CrossoverIndex != want {
+				t.Errorf("CrossoverIndex = %d, want %d", res.CrossoverIndex, want)
+			}
+		})
+	}
+}
+
+// A sparse decay (isolated non-zero samples, as in a quantised tail) whose
+// last non-zero sample opens a new averaging interval: that one-sample
+// interval must not be averaged as if the decay were dense.
+func TestLundebySparseSilentTailDecay(t *testing.T) {
+	t.Parallel()
+
+	const (
+		fs      = 48000.0
+		t60     = 0.5
+		spacing = 96 // 15 non-zero samples per 30 ms interval
+	)
+
+	h := make([]float64, int(fs))
+
+	k := 3 * math.Ln10 / t60
+	for i := 0; i <= 20*1440; i += spacing {
+		h[i] = math.Exp(-k * float64(i) / fs)
+	}
+
+	res, err := NewAnalyzer(fs).Lundeby(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := -60 / t60; math.Abs(res.DecaySlope-want) > 0.05*math.Abs(want) {
+		t.Errorf("DecaySlope = %.1f dB/s, want %.1f ± 5 %%", res.DecaySlope, want)
+	}
+}
+
 func TestDecayOptionsIgnoreInvalid(t *testing.T) {
 	t.Parallel()
 
@@ -490,5 +609,29 @@ func TestDecayOptionsIgnoreInvalid(t *testing.T) {
 	want := decayConfig{window: 0.01, intervalsPer10dB: 8, maxIterations: 3, subtractNoise: true}
 	if cfg != want {
 		t.Errorf("config = %+v, want %+v", cfg, want)
+	}
+}
+
+// A finite averaging interval longer than the IR is clamped to the IR: the
+// result equals that of an interval of exactly the IR length, and the sample
+// count must not overflow int.
+func TestLundebyHugeWindow(t *testing.T) {
+	t.Parallel()
+
+	const fs = 48000.0
+
+	a := NewAnalyzer(fs)
+	noisy := makeNoisyDecay(fs, 0.8, -50, noisyDuration(0.8, -50), 1)
+	silent := append(makeNoisyDecay(fs, 0.5, math.Inf(-1), 0.6, 11), make([]float64, int(0.4*fs))...)
+
+	for name, h := range map[string][]float64{"noisy": noisy, "silent": silent} {
+		want, wantErr := a.Lundeby(h, WithLundebyWindow(float64(len(h))/fs))
+
+		for _, w := range []float64{1e6, 1e300, math.MaxFloat64} {
+			got, err := a.Lundeby(h, WithLundebyWindow(w))
+			if got != want || !errors.Is(err, wantErr) {
+				t.Errorf("%s, window %g s: Lundeby = %+v, %v; want %+v, %v", name, w, got, err, want, wantErr)
+			}
+		}
 	}
 }
