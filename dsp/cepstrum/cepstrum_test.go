@@ -309,12 +309,23 @@ func TestFloorDoesNotUnderflow(t *testing.T) {
 
 	const n = 2
 
+	// The logarithms are given explicitly: math.Log is wrong for subnormal
+	// arguments on amd64, so it cannot serve as the reference here.
 	tests := []struct {
-		name        string
-		peak, floor float64
+		name              string
+		peak, floor       float64
+		logPeak, logFloor float64
 	}{
-		{name: "tiny peak", peak: 0x1p-1070, floor: cepstrum.DefaultFloor},
-		{name: "tiny floor", peak: 0x1p-20, floor: 0x1p-1070},
+		{
+			name: "tiny peak",
+			peak: 0x1p-1070, floor: cepstrum.DefaultFloor,
+			logPeak: -1070 * math.Ln2, logFloor: math.Log(cepstrum.DefaultFloor),
+		},
+		{
+			name: "tiny floor",
+			peak: 0x1p-20, floor: 0x1p-1070,
+			logPeak: -20 * math.Ln2, logFloor: -1070 * math.Ln2,
+		},
 	}
 
 	for _, tc := range tests {
@@ -326,8 +337,8 @@ func TestFloorDoesNotUnderflow(t *testing.T) {
 			mag := []float64{tc.peak, 0}
 
 			// Log spectrum: log(peak) at DC, log(floor)+log(peak) at Nyquist.
-			dc := math.Log(tc.peak)
-			ny := dc + math.Log(tc.floor)
+			dc := tc.logPeak
+			ny := dc + tc.logFloor
 			want := []float64{(dc + ny) / 2, (dc - ny) / 2}
 
 			run := map[string]func(dst []float64) error{

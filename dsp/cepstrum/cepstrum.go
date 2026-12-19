@@ -147,7 +147,7 @@ func (t *Transform) Real(dst, x []float64) error {
 
 	logFloor := t.logFloor(peak)
 	for k, v := range t.spec {
-		t.spec[k] = complex(max(math.Log(abs(v)), logFloor), 0)
+		t.spec[k] = complex(max(logMag(abs(v)), logFloor), 0)
 	}
 
 	return t.inverse(dst[:t.n])
@@ -204,7 +204,7 @@ func (t *Transform) realFromHalf(dst, half []float64, isPower bool) error {
 			v = math.Sqrt(v)
 		}
 
-		t.spec[k] = complex(max(math.Log(v), logFloor), 0)
+		t.spec[k] = complex(max(logMag(v), logFloor), 0)
 	}
 
 	return t.inverse(dst[:t.n])
@@ -280,7 +280,7 @@ func (t *Transform) Complex(dst, x []float64) (LinearPhase, error) {
 			prev = p
 		}
 
-		t.spec[k] = complex(max(math.Log(abs(v)), logFloor), phase)
+		t.spec[k] = complex(max(logMag(abs(v)), logFloor), phase)
 	}
 
 	offset := 0.0
@@ -425,7 +425,7 @@ func (t *Transform) MinimumPhase(dst, mag []float64) error {
 // given positive peak. The sum of logarithms is finite where the product
 // floor*peak underflows to zero.
 func (t *Transform) logFloor(peak float64) float64 {
-	return math.Log(t.floor) + math.Log(peak)
+	return logMag(t.floor) + logMag(peak)
 }
 
 func (t *Transform) checkDst(dst []float64, need int) error {
@@ -492,4 +492,17 @@ func (t *Transform) inverse(dst []float64) error {
 
 func abs(v complex128) float64 {
 	return math.Hypot(real(v), imag(v))
+}
+
+// logMag returns the natural logarithm of v >= 0, and -Inf for zero. It scales
+// subnormal values into the normal range first, because the amd64 assembly of
+// math.Log ignores their leading zeros and returns about -709 for all of them.
+func logMag(v float64) float64 {
+	const minNormal = 0x1p-1022
+
+	if v < minNormal {
+		return math.Log(v*0x1p52) - 52*math.Ln2
+	}
+
+	return math.Log(v)
 }
