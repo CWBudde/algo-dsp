@@ -140,7 +140,7 @@ All notable changes to this project are documented in this file.
   any external cutoff compensation. Elliptic shelves take flat-side
   ripple in dB. The maximum absolute gain is 96 dB.
 
-## [v0.14.0] - 2026-10-12
+## [v0.14.0] - 2026-10-12 — never tagged, released with v0.15.0
 
 ### Added
 
@@ -942,7 +942,7 @@ below cover everything accumulated since v0.1.0, not only what is new in v0.6.0.
 - Removed unused helper in `measure/ir/ir_test.go` flagged by lint.
 - Applied formatting fixes in IR/sweep package files.
 
-## [v0.1.0] - 2026-02-07
+## [v0.1.0] - 2026-02-07 — never tagged, released with v0.2.0
 
 ### Added
 
