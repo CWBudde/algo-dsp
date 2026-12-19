@@ -72,6 +72,7 @@ func main() {
 | `measure/music/structure` | Weighted feature blocks, cosine self-similarity, Foote novelty, boundary peaks, A/A′/B phrase labels                                                                                  |
 | `measure/music/motif`     | Transposition-invariant motif discovery on notes and beat chroma, salience ranking, leitmotif pick                                                                                    |
 | `measure/partials`        | Stretched partial series of stiff strings, robust tuning and inharmonicity estimates, complex demodulation of single partials                                                         |
+| `measure/modal`           | Joint fit of exponentially decaying sinusoids to one or more recordings of a struck resonator, extension of a known set of modes                                                      |
 
 ### Offline integrated loudness
 

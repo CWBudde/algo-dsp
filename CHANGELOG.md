@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `measure/modal`: `Fit` finds exponentially decaying sinusoids shared by
+  several recordings of one resonator, `Extend` adds modes to a known set.
+
 ### Changed
 
 - `scripts/release-guard.sh` in this repository is now the canonical copy for
