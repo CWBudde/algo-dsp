@@ -259,6 +259,13 @@ func TestReleaseGuardNotes(t *testing.T) {
 			want:    "```sh\n``` not the end\n# a comment\n```\n\n- after",
 		},
 		{
+			name: "reads a changelog with CRLF line endings",
+			changelog: "## [v0.8.0]\r\n\r\n```sh\r\n# a comment\r\n```\r\n\r\n- after\r\n\r\n" +
+				"## [v0.7.0]\r\n\r\n- old\r\n",
+			version: "v0.8.0",
+			want:    "```sh\r\n# a comment\r\n```\r\n\r\n- after",
+		},
+		{
 			name:      "prints at most 40 lines",
 			changelog: long,
 			version:   "v0.8.0",
@@ -321,7 +328,7 @@ func TestReleaseGuardUntaggedSections(t *testing.T) {
 		"## [v0.3.0]\n\n- being released\n\n" +
 		"## [v0.2.0] - 2026-02-01\n\n- written, never tagged\n\n" +
 		"## [v0.1.5] — never tagged\n\n- known gap\n\n" +
-		"## [v0.1.0]\n\n- tagged\n"
+		"## [v0.1.0]\n\n- tagged\n\n```md\n## [v0.0.9]\n\n- a quoted example, not a release\n```\n"
 
 	for _, shell := range shells(t) {
 		t.Run(shell, func(t *testing.T) {
