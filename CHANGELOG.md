@@ -15,7 +15,10 @@ All notable changes to this project are documented in this file.
   limit are configurable; `MinSmoothingForSNR` is the paper's eq. 12. The
   paper's per-frame constants, stated for a 16 ms hop, are converted to other
   hops so that their time constants stay the same; the cap 0.3 of the lower
-  smoothing limit is the exception and holds at every hop. On stationary
+  smoothing limit is the exception and holds at every hop. One deviation
+  from the paper: the normaliser of eq. 23 is bounded from below by a quarter
+  of the smoothed power, so that the first estimate after a rise of the noise
+  floor does not read 20–90 times too high for one frame. On stationary
   white noise the estimate reads 2–8 % low in the tests.
 - `dsp/separate`: non-negative matrix factorisation of a spectrogram,
   `V ≈ W·H`, under the β-divergence with the majorisation–minimisation

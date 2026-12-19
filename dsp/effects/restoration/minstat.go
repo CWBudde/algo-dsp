@@ -38,6 +38,24 @@ const (
 	minStatQInvMax = 0.5
 	// minStatAv is a_v of B_c below (23).
 	minStatAv = 2.12
+	// minStatStaleNoiseRatio is not from the paper. (23) normalises var{P}
+	// by σ̂⁴_N(λ−1). After the noise floor has risen, σ̂²_N(λ−1) keeps the old
+	// level for about one search window, so 1/Q_eq sits at its limit 0.5 in
+	// every frame, B_min = D and B_c is at its maximum. Every stored minimum
+	// is then overcompensated, and the first frame after the last old minimum
+	// has left the window reads far too high. (23) therefore uses
+	// max(σ̂²_N(λ−1), P̄/4) with the first moment P̄ of (20). In stationary
+	// noise P̄ ≈ σ̂²_N and the bound is rarely active: the stationary means of
+	// the package tests move by less than 0.1 %.
+	//
+	// Measured with white noise, 50 % overlap, hops of 8 to 64 ms, a +20 dB
+	// step or silence followed by noise: the largest single-bin estimate
+	// after the step is 2.5–6.5× the new level, against 21–94× without the
+	// bound. The ratio trades this against the rise: the overcompensation
+	// also lifted the first steps after a rise, and with 4 a +10 dB step at
+	// 16 ms reads 0.68 of the new level at D+2V frames, against 0.72 without
+	// the bound; with 2 it reads 0.58.
+	minStatStaleNoiseRatio = 4
 	// minStatMinSmoothingMax is the largest α_min of Sec. III-B and (12), at
 	// every hop.
 	minStatMinSmoothingMax = 0.3
@@ -113,6 +131,12 @@ type MinimumStatisticsConfig struct {
 // factor while the noise PSD lies between about 1e-150 and the largest
 // accepted power (~1.3e154); below that range the estimate is not
 // proportional to the input.
+//
+// A rising noise floor is followed after about one search window. Deviation
+// from the paper: the normaliser of (23) is bounded from below, which keeps
+// the first estimate after that window from reading many times too high (see
+// minStatStaleNoiseRatio); single bins can still read up to about 6.5× the new
+// level in that frame.
 //
 // Martin 2001, Table I, reports an average error of about 1 % for stationary
 // white noise; this implementation measures 2–8 % low in the package tests,
@@ -299,7 +323,10 @@ func (m *MinimumStatistics) Update(power []float64) error {
 
 		// (23): 1/Q_eq ≈ var/(2σ̂⁴_N(λ−1)), limited to 0.5. Dividing by σ̂²_N
 		// twice avoids the overflow of σ̂⁴_N for σ̂²_N above ~1e154.
-		qInv := math.Min(variance/noise/noise/2, minStatQInvMax)
+		// Deviation: σ̂²_N(λ−1) is replaced by P̄/4 while it lies below that
+		// (see minStatStaleNoiseRatio).
+		norm := math.Max(noise, m.pBar[k]/minStatStaleNoiseRatio)
+		qInv := math.Min(variance/norm/norm/2, minStatQInvMax)
 		qSum += qInv
 
 		q := math.Inf(1)
