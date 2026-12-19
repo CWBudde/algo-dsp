@@ -9,4 +9,11 @@
 // mode adds decision-directed SNR estimation; frequency and temporal smoothing
 // reduce isolated musical-noise peaks. These are deterministic algorithms, not
 // a guarantee of perceptual transparency on arbitrary recordings.
+//
+// [MinimumStatistics] tracks the noise power spectral density of a running
+// stream without a noise-only capture, by minimum statistics (R. Martin,
+// "Noise power spectral density estimation based on optimal smoothing and
+// minimum statistics", IEEE Trans. Speech Audio Process. 9(5), 2001). It is
+// written from the paper; the deviations are listed at the type and in
+// minstat.go.
 package restoration
