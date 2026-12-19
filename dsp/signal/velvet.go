@@ -121,14 +121,25 @@ func (g *Generator) velvetGrid(density float64, samples int) (float64, int, erro
 
 	td := fs / density
 
-	// floor(samples/Td), corrected so that count*Td <= samples < (count+1)*Td
-	// holds in the same float64 arithmetic that places the pulses.
-	count := int(math.Floor(float64(samples) / td))
-	for count > 0 && float64(count)*td > float64(samples) {
+	// floor(samples/Td), corrected for roundoff. n periods fit if
+	// n*Td <= samples or, equivalently, n*fs <= samples*density. Either
+	// float64 comparison alone can miss an exact fit: the first if Td was
+	// rounded up, the second if density was itself rounded, as in fs/49.
+	// Accepting both overshoots samples by a few ulp at most, which cannot
+	// push a rounded pulse position out of range.
+	length := float64(samples)
+	total := length * density
+	fits := func(n int) bool {
+		return float64(n)*td <= length ||
+			(!math.IsInf(total, 0) && float64(n)*fs <= total)
+	}
+
+	count := int(math.Floor(length / td))
+	for count > 0 && !fits(count) {
 		count--
 	}
 
-	for float64(count+1)*td <= float64(samples) {
+	for fits(count + 1) {
 		count++
 	}
 

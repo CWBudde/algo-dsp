@@ -173,6 +173,45 @@ func TestVelvetNoisePartialPeriodIsSilent(t *testing.T) {
 	}
 }
 
+func TestVelvetNoiseExactFitCount(t *testing.T) {
+	cases := []struct {
+		name       string
+		sampleRate float64
+		density    float64
+		samples    int
+		want       int
+	}{
+		// Td = 44100/43 is rounded up, so 43*Td > 44100 in float64.
+		{"one second, Td rounded up", 44100, 43, 44100, 43},
+		{"one sample short", 44100, 43, 44099, 42},
+		{"one sample over", 44100, 43, 44101, 43},
+		// The density 48000/49 is itself rounded, but Td is exactly 49.
+		{"rounded density, integer Td", 48000, 48000.0 / 49, 49 * 1000, 1000},
+		{"rounded density, one sample short", 48000, 48000.0 / 49, 49*1000 - 1, 999},
+		// samples*density overflows and must not count as a fit.
+		{"huge rates", 1e308, 0.5e308, 101, 50},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for seed := range int64(50) {
+				p, err := newVelvetGen(tc.sampleRate, seed).VelvetNoisePulses(tc.density, tc.samples)
+				if err != nil {
+					t.Fatalf("VelvetNoisePulses() error = %v", err)
+				}
+
+				if len(p.Positions) != tc.want || len(p.Signs) != tc.want {
+					t.Fatalf("pulse count = %d/%d, want %d", len(p.Positions), len(p.Signs), tc.want)
+				}
+
+				if last := p.Positions[tc.want-1]; last >= tc.samples {
+					t.Fatalf("seed %d: last pulse at %d outside [0,%d)", seed, last, tc.samples)
+				}
+			}
+		})
+	}
+}
+
 func TestVelvetNoiseExtremes(t *testing.T) {
 	// density == sample rate: Td = 1, every sample is a pulse.
 	p, err := newVelvetGen(48000, 5).VelvetNoisePulses(48000, 64)
