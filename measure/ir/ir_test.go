@@ -510,3 +510,26 @@ func TestNewAnalyzer(t *testing.T) {
 		t.Errorf("SampleRate = %f, want 44100", a.SampleRate)
 	}
 }
+
+// TestDefinitionClarityHugeTime: a time beyond the end of the IR, however
+// large, puts all energy in the early part. The sample count is clamped before
+// the int conversion, whose result for an out-of-range float64 depends on the
+// architecture (saturating on arm64, the minimum int on amd64).
+func TestDefinitionClarityHugeTime(t *testing.T) {
+	t.Parallel()
+
+	a := NewAnalyzer(48000)
+	h := []float64{0, 1, 0.5, 0.25}
+
+	for _, ms := range []float64{1e6, 1e300, math.MaxFloat64, math.Inf(1)} {
+		d, err := a.Definition(h, ms)
+		if err != nil || d != 1 {
+			t.Errorf("Definition(%g ms) = %v, %v; want 1, nil", ms, d, err)
+		}
+
+		c, err := a.Clarity(h, ms)
+		if err != nil || !math.IsInf(c, 1) {
+			t.Errorf("Clarity(%g ms) = %v, %v; want +Inf, nil", ms, c, err)
+		}
+	}
+}

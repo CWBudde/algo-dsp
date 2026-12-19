@@ -226,7 +226,9 @@ func (a *Analyzer) Definition(ir []float64, timeMs float64) (float64, error) {
 
 // definition computes D(t) (unchecked).
 func (a *Analyzer) definition(ir []float64, timeMs float64) float64 {
-	boundarySample := int(math.Round(timeMs * 0.001 * a.SampleRate))
+	// Clamped to len(ir) before the int conversion: a huge or infinite time
+	// covers the whole IR instead of overflowing the conversion.
+	boundarySample := secondsToSamples(timeMs*0.001, a.SampleRate, len(ir))
 	if boundarySample <= 0 {
 		return 0
 	}
@@ -276,7 +278,9 @@ func (a *Analyzer) Clarity(ir []float64, timeMs float64) (float64, error) {
 
 // clarity computes C(t) (unchecked).
 func (a *Analyzer) clarity(ir []float64, timeMs float64) float64 {
-	boundarySample := int(math.Round(timeMs * 0.001 * a.SampleRate))
+	// Clamped to len(ir) before the int conversion: a huge or infinite time
+	// covers the whole IR instead of overflowing the conversion.
+	boundarySample := secondsToSamples(timeMs*0.001, a.SampleRate, len(ir))
 	if boundarySample <= 0 {
 		return math.Inf(-1)
 	}
