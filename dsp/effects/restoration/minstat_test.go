@@ -248,6 +248,8 @@ func TestMinimumStatisticsRejectsInvalidInput(t *testing.T) {
 		"negative window":  {Bins: 129, HopSeconds: 0.016, WindowSeconds: -1},
 		"NaN window":       {Bins: 129, HopSeconds: 0.016, WindowSeconds: math.NaN()},
 		"short subwindows": {Bins: 129, HopSeconds: 0.5},
+		"V = 1":            {Bins: 129, HopSeconds: 0.016, WindowSeconds: 0.128},
+		"V = 2":            {Bins: 129, HopSeconds: 0.016, WindowSeconds: 0.256},
 		"negative U":       {Bins: 129, HopSeconds: 0.016, Subwindows: -1},
 		"huge U":           {Bins: 129, HopSeconds: 0.016, Subwindows: 1000},
 		"alpha min high":   {Bins: 129, HopSeconds: 0.016, MinSmoothing: 0.31},
@@ -331,6 +333,49 @@ func TestMinimumStatisticsRejectsInvalidInput(t *testing.T) {
 
 	if v := MinSmoothingForSNR(math.NaN(), 0.016); v != 0 {
 		t.Fatalf("eq. (12) with NaN: %g, want 0", v)
+	}
+}
+
+// TestMinimumStatisticsEstimateMoves checks that every accepted subwindow
+// length lets the estimate follow a step. Fig. 5 assigns σ̂²_N only in frames
+// with 1 < subwc < V, so a subwindow of V = 2 frames would freeze the estimate
+// at the first periodogram; such a window must be rejected instead.
+func TestMinimumStatisticsEstimateMoves(t *testing.T) {
+	for name, window := range map[string]float64{
+		"V=2":     0.256, // 0.256 s / 16 ms / 8 subwindows
+		"V=3":     0.384,
+		"default": 0,
+	} {
+		m, err := NewMinimumStatistics(MinimumStatisticsConfig{Bins: 3, HopSeconds: 0.016, WindowSeconds: window})
+		if err != nil {
+			if name == "V=2" {
+				continue
+			}
+
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		if err := m.Update([]float64{1, 1, 1}); err != nil {
+			t.Fatal(err)
+		}
+
+		for range 1000 {
+			if err := m.Update([]float64{10, 10, 10}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		got := make([]float64, 3)
+		if err := m.NoiseInto(got); err != nil {
+			t.Fatal(err)
+		}
+
+		// V = 3 and the default both reach 10 within 1e-6 on this input.
+		for k, v := range got {
+			if math.Abs(v-10) > 0.1 {
+				t.Errorf("%s: bin %d estimate %g after a step from 1 to 10, want 10", name, k, v)
+			}
+		}
 	}
 }
 
