@@ -157,4 +157,23 @@ func TestAnalyzeBandsErrors(t *testing.T) {
 	if len(res) != 1 || res[0].DecayErr == nil {
 		t.Errorf("expected one band with DecayErr set, got %+v", res)
 	}
+
+	// Stationary noise has no decay in any band.
+	rng := rand.New(rand.NewPCG(9, 9))
+
+	noise := make([]float64, 48000)
+	for i := range noise {
+		noise[i] = rng.NormFloat64()
+	}
+
+	res, err = a.AnalyzeBands(noise, bank.Octave(1, 48000, bank.WithFrequencyRange(200, 5000)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, r := range res {
+		if !errors.Is(r.DecayErr, ErrNoDecay) {
+			t.Errorf("noise, %.0f Hz: DecayErr = %v, want ErrNoDecay", r.CenterFreq, r.DecayErr)
+		}
+	}
 }

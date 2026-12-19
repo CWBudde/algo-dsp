@@ -336,6 +336,103 @@ func TestLundebyErrors(t *testing.T) {
 	}
 }
 
+// A level that never rises clearly above the noise is not a decay: a 0.043 dB
+// step between the first and the second averaging interval, or the
+// interval-to-interval fluctuation of stationary noise, must not be fitted as
+// one.
+func TestLundebyNoDecayAboveNoise(t *testing.T) {
+	t.Parallel()
+
+	const fs = 48000.0
+
+	a := NewAnalyzer(fs)
+
+	// 1 s at amplitude 1, the first 30 ms (one default interval) at
+	// sqrt(1.01): the first interval is 0.043 dB above the rest.
+	step := make([]float64, int(fs))
+	for i := range step {
+		step[i] = 1
+		if i < 1440 {
+			step[i] = math.Sqrt(1.01)
+		}
+	}
+
+	inputs := []struct {
+		name string
+		ir   []float64
+	}{{"step", step}}
+
+	for seed := range uint64(20) {
+		rng := rand.New(rand.NewPCG(seed, 0x5eed))
+
+		noise := make([]float64, int(fs))
+		for i := range noise {
+			noise[i] = rng.NormFloat64()
+		}
+
+		inputs = append(inputs, struct {
+			name string
+			ir   []float64
+		}{fmt.Sprintf("noise/seed=%d", seed), noise})
+	}
+
+	for _, in := range inputs {
+		if res, err := a.Lundeby(in.ir); !errors.Is(err, ErrNoDecay) {
+			t.Errorf("%s: Lundeby err = %v (crossover %.4f s, slope %.3f dB/s), want ErrNoDecay",
+				in.name, err, res.CrossoverTime, res.DecaySlope)
+		}
+
+		if _, _, err := a.CompensatedSchroederIntegral(in.ir); !errors.Is(err, ErrNoDecay) {
+			t.Errorf("%s: CompensatedSchroederIntegral err = %v, want ErrNoDecay", in.name, err)
+		}
+
+		if _, _, err := a.CompensatedDecayTimes(in.ir); !errors.Is(err, ErrNoDecay) {
+			t.Errorf("%s: CompensatedDecayTimes err = %v, want ErrNoDecay", in.name, err)
+		}
+	}
+}
+
+// The check against noise fluctuations must not reject a real decay with
+// little dynamic range: with the floor only 20 dB below the start of the
+// decay, the slope and the crossover are still found.
+func TestLundebyLowDynamicRange(t *testing.T) {
+	t.Parallel()
+
+	const (
+		fs      = 48000.0
+		floorDB = -20.0
+	)
+
+	for i, t60 := range []float64{0.3, 0.8, 1.5} {
+		t.Run(fmt.Sprintf("T60=%.1fs", t60), func(t *testing.T) {
+			t.Parallel()
+
+			h := makeNoisyDecay(fs, t60, floorDB, noisyDuration(t60, floorDB), uint64(200+i))
+
+			res, err := NewAnalyzer(fs).Lundeby(h)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Tolerance 10 %, twice that of TestLundebyCrossoverAndNoiseLevel:
+			// with 20 dB of range the fit covers only about the 10 dB above
+			// the end margin, where the noise still lifts the level, so the
+			// slope comes out a few percent shallow (about 6–7 % for the
+			// longer T60s here). The test is about the decay being accepted;
+			// the bound only rules out a fit to something else.
+			wantSlope := -60 / t60
+			if math.Abs(res.DecaySlope-wantSlope) > 0.10*math.Abs(wantSlope) {
+				t.Errorf("DecaySlope = %.2f dB/s, want %.2f ± 10 %%", res.DecaySlope, wantSlope)
+			}
+
+			wantTc := analyticCrossover(t60, floorDB)
+			if tol := math.Max(0.10*wantTc, 0.010); math.Abs(res.CrossoverTime-wantTc) > tol {
+				t.Errorf("CrossoverTime = %.4f s, want %.4f ± %.4f s", res.CrossoverTime, wantTc, tol)
+			}
+		})
+	}
+}
+
 // A decay that ends in digital silence has no noise to remove: the crossover
 // is the end of the signal and nothing is added for a truncated tail.
 func TestLundebyDigitalSilenceTail(t *testing.T) {

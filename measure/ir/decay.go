@@ -24,6 +24,17 @@ const (
 	lundebyTailFraction   = 0.1   // noise is averaged over at least this fraction of the IR
 	lundebyConvergence    = 0.001 // s, change of the crossover time that ends the iteration
 
+	// lundebyMinFitRangeDB is the level range a regression must have above
+	// its end point (lundebyAboveNoiseDB above the noise) before its slope
+	// is accepted as a decay: the interval where the fit starts must lie at
+	// least this far above that end point. Without it, a fluctuation of a
+	// fraction of a dB between two intervals of stationary noise passes as
+	// a decay. The value is this package's choice, not part of the described
+	// method: half the end margin. In the tests it rejects stationary white
+	// noise, also after octave-band filtering, and still fits a decay whose
+	// loudest interval is 20 dB above the noise.
+	lundebyMinFitRangeDB = lundebyAboveNoiseDB / 2
+
 	// minHeadroomDB is how far the lower end of a decay-time regression range
 	// must lie above the crossover level (ISO 3382 practice: the evaluation
 	// range ends at least 10 dB above the noise).
@@ -189,11 +200,17 @@ func applyDecayOptions(opts []DecayOption) decayConfig {
 // Deviations: the averaging intervals do not overlap; the convergence
 // threshold of 1 ms is this package's choice; when a refinement step cannot
 // fit a decaying line, the previous estimate is kept and Converged is false.
+// A fit is accepted only if the interval where it starts lies at least 5 dB
+// above its end point, i.e. at least 15 dB above the noise (this package's
+// choice, to reject interval-to-interval fluctuations of the noise); a
+// refinement step that fails this keeps the previous estimate as above.
 // If the IR ends in digital silence (zero noise power), the crossover is the
 // sample after the last non-zero sample and NoisePower is 0.
 //
-// Returns [ErrNoDecay] if the level does not fall at least 10 dB above the
-// noise in a measurable way, and [ErrNoEnergy] for an all-zero IR.
+// Returns [ErrNoDecay] if the loudest averaging interval of the preliminary
+// estimate is less than 15 dB above the noise or the level does not then
+// fall to within 10 dB of the noise as a decaying line, and [ErrNoEnergy]
+// for an all-zero IR.
 func (a *Analyzer) Lundeby(ir []float64, opts ...DecayOption) (LundebyResult, error) {
 	if len(ir) == 0 {
 		return LundebyResult{}, ErrEmptyIR
@@ -237,6 +254,9 @@ func (a *Analyzer) lundeby(ir []float64, cfg decayConfig) (LundebyResult, error)
 	noiseDB := 10 * math.Log10(noise)
 
 	iMax := argMax(levels)
+	if levels[iMax] < noiseDB+lundebyAboveNoiseDB+lundebyMinFitRangeDB {
+		return LundebyResult{}, ErrNoDecay
+	}
 
 	iEnd := firstAtOrBelow(levels, iMax+1, noiseDB+lundebyAboveNoiseDB)
 	if iEnd < 0 {
@@ -279,7 +299,7 @@ func (a *Analyzer) lundeby(ir []float64, cfg decayConfig) (LundebyResult, error)
 			i1 = firstAtOrBelow(levels, i0+1, newNoiseDB+lundebyAboveNoiseDB)
 		}
 
-		if i0 < 0 || i1 < 0 {
+		if i0 < 0 || i1 < 0 || levels[i0] < newNoiseDB+lundebyAboveNoiseDB+lundebyMinFitRangeDB {
 			break
 		}
 
@@ -357,6 +377,9 @@ func (a *Analyzer) silentTailDecay(energy []float64, lastNonZero int, cfg decayC
 // subtraction) are floored at -200 dB like [Analyzer.SchroederIntegral].
 // If the IR ends in digital silence, no tail is added and the curve equals
 // the plain Schroeder integral of the non-zero part.
+//
+// The errors are those of [Analyzer.Lundeby]; in particular [ErrNoDecay] when
+// there is no measurable decay above the noise.
 func (a *Analyzer) CompensatedSchroederIntegral(ir []float64, opts ...DecayOption) ([]float64, LundebyResult, error) {
 	if len(ir) == 0 {
 		return nil, LundebyResult{}, ErrEmptyIR
@@ -420,6 +443,9 @@ func (a *Analyzer) compensatedCurve(ir []float64, res LundebyResult, subtractNoi
 // truncation uses, and the estimate is biased long (without
 // [WithNoiseSubtraction], about +6 % for T30 at 40 dB in the tests). An IR
 // that ends in digital silence has no such limit.
+//
+// The errors are those of [Analyzer.Lundeby] applied from the peak; in
+// particular [ErrNoDecay] when there is no measurable decay above the noise.
 func (a *Analyzer) CompensatedDecayTimes(ir []float64, opts ...DecayOption) (DecayTimes, LundebyResult, error) {
 	if len(ir) == 0 {
 		return DecayTimes{}, LundebyResult{}, ErrEmptyIR
