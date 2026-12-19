@@ -25,4 +25,17 @@ var (
 	// ErrInvalidValue reports a NaN input to a median filter, or a
 	// non-finite or negative magnitude where a magnitude is required.
 	ErrInvalidValue = errors.New("separate: invalid value")
+	// ErrInvalidRank reports an NMF with fewer than one component.
+	ErrInvalidRank = errors.New("separate: invalid rank")
+	// ErrInvalidBeta reports a β-divergence parameter that is not finite.
+	ErrInvalidBeta = errors.New("separate: invalid beta")
+	// ErrInvalidIterations reports an NMF iteration limit below 1.
+	ErrInvalidIterations = errors.New("separate: invalid iteration limit")
+	// ErrInvalidTolerance reports an NMF stopping tolerance that is negative
+	// or not finite.
+	ErrInvalidTolerance = errors.New("separate: invalid tolerance")
+	// ErrInvalidFloor reports an NMF floor that is not finite and > 0.
+	ErrInvalidFloor = errors.New("separate: invalid floor")
+	// ErrInvalidMode reports an unknown NMF dictionary or activation mode.
+	ErrInvalidMode = errors.New("separate: invalid mode")
 )
