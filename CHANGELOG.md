@@ -28,6 +28,19 @@ All notable changes to this project are documented in this file.
   velvet noise is a sum of `len(Positions)` signed, delayed copies, so the
   sparse form is the one to filter with. A sequence holds `floor(samples/Td)`
   pulses; a trailing partial grid period stays silent.
+- `dsp/signal`: dark velvet noise (Fagerström, Meyer-Kahlen, Schlecht &
+  Välimäki 2022, eqs. 8–11): each grid period holds one rectangular pulse of
+  random sign and of a random width between `minWidth` and `maxWidth`
+  samples, which makes the sequence lowpass (about 6 dB per octave for widths
+  1..`Td`). `(*Generator).DarkVelvetNoise` returns the dense sequence,
+  `(*Generator).DarkVelvetNoisePulses` the sparse form, a `DarkVelvetPulses`
+  with `Positions`, `Signs`, `Widths` and `Length`. With both widths 1 the
+  result is sample-identical to `VelvetNoisePulses` for the same seed.
+  `DarkVelvetMeanPulseMagnitude` is the paper's eq. 12.
+  `(*Generator).DarkVelvetPowerSpectrum` and `DarkVelvetMeanPower` give the
+  expected power spectrum and mean power; they are derived from the
+  definition and are not in the paper. The time-varying density and width of
+  the paper's section 4 are not included.
 - `dsp/cepstrum`: real and complex cepstrum of real signals on a fixed, even
   FFT size. `New` returns a `Transform` that owns its FFT plan and does not
   allocate per call. `Real`, `RealFromMagnitude` and `RealFromPower` compute
