@@ -86,9 +86,21 @@
 // minimum-phase sequence with the same magnitude: index 0 and N/2 are kept, the
 // indices 1..N/2-1 are doubled and the negative quefrencies are set to zero.
 // [Transform.InverseComplex] of the fold, with a zero [LinearPhase], gives the
-// sequence; [Transform.MinimumPhase] does both from a magnitude spectrum. The
-// sequence has the requested (floored) magnitude on the grid exactly; it is
-// causal up to the time aliasing of the cepstrum.
+// sequence on the grid of N points; [Transform.MinimumPhase] does both from a
+// magnitude spectrum.
+//
+// The result has the requested (floored) magnitude on the grid, but it is an
+// approximation: the minimum-phase sequence is in general infinitely long, and
+// the N samples returned are that sequence time-aliased with period N. On top
+// of that, c itself is the aliased cepstrum of the magnitude between the bins.
+// Both errors fall as N grows and are negligible once the cepstrum and the
+// sequence have decayed within N/2 and N samples. They are large if N is too
+// small for the magnitude, for example for deep notches or bins at the floor.
+// The N samples are then not a minimum-phase FIR filter: zeros can lie outside
+// the unit circle, and the all-pole inverse is unstable. Nothing in this
+// package checks for that. Where a stable inverse matters, increase N until the
+// result no longer changes, and test the zeros of the (truncated) filter, for
+// example with PredictorToReflection of dsp/lpc.
 //
 // # Concurrency
 //
