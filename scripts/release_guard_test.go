@@ -354,7 +354,8 @@ func TestReleaseGuardUntaggedSections(t *testing.T) {
 
 // TestReleaseGuardGateNeedsPushedBranch runs the gate on a default branch that
 // origin does not have yet. There is nothing to compare HEAD with, and the gate
-// must say so and refuse. Once the branch is pushed, the same tree passes.
+// must say so and refuse. Once the branch is pushed, the same tree passes. When
+// the branch is then deleted on origin, the gate refuses again.
 func TestReleaseGuardGateNeedsPushedBranch(t *testing.T) {
 	for _, tool := range []string{"git", "curl", "go"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -390,6 +391,17 @@ func TestReleaseGuardGateNeedsPushedBranch(t *testing.T) {
 			stdout, stderr, code = run(t, dir, env, shell, guardPath(t), "gate", "v0.1.0")
 			if code != 0 || !strings.Contains(stdout, "in sync with origin/main") {
 				t.Errorf("gate on the pushed branch: exit %d, want 0; output:\n%s%s", code, stdout, stderr)
+			}
+
+			// Delete the branch on the remote side only. The clone keeps its
+			// origin/main, which must not count as the branch on origin.
+			mustRun(t, origin, "git", "update-ref", "-d", "refs/heads/main")
+			mustRun(t, dir, "git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main")
+
+			stdout, stderr, code = run(t, dir, env, shell, guardPath(t), "gate", "v0.1.0")
+			if code == 0 || !strings.Contains(stdout, "origin/main does not exist") {
+				t.Errorf("gate on a branch deleted on origin: exit %d, want a failure that names origin/main; output:\n%s%s",
+					code, stdout, stderr)
 			}
 		})
 	}

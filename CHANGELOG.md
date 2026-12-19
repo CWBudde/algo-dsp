@@ -8,7 +8,8 @@ All notable changes to this project are documented in this file.
 
 - `scripts/release-guard.sh`: the release gate fails when the default branch
   does not exist on `origin`. It used to skip the comparison with the remote
-  branch without a word, so an unpushed branch could be tagged.
+  branch without a word, so an unpushed branch could be tagged. The gate now
+  asks `origin` itself, so a branch deleted there is noticed as well.
 
 ## [v0.18.0] - 2026-12-19
 
