@@ -1,7 +1,8 @@
 // Package separate provides classical, weight-free source separation:
 // harmonic/percussive separation (HPSS), a heuristic stereo centre
-// extractor, and generic soft-mask helpers shared with other mask-based
-// separators and noise reducers.
+// extractor, non-negative matrix factorisation (NMF) of spectrograms under
+// the β-divergence, and generic soft-mask helpers shared with other
+// mask-based separators and noise reducers.
 //
 // Everything here is deterministic and needs no trained model. It is a
 // baseline for, not a substitute for, neural separators such as Demucs.
@@ -42,6 +43,26 @@
 // [Magnitudes] extracts magnitudes. Bins where all estimates are zero are
 // split evenly, so masks always sum to one and mask-based outputs always
 // add up to the mixture.
+//
+// # NMF
+//
+// [NMF] factorises a non-negative frame-major spectrogram V ≈ W·H by
+// minimising the β-divergence ([BetaDivergence]; [BetaIS], [BetaKL],
+// [BetaEuclidean] or any finite β) with the majorisation–minimisation
+// multiplicative updates of Févotte and Idier (2011), "Algorithms for
+// nonnegative matrix factorization with the β-divergence", whose exponent
+// γ(β) keeps the cost non-increasing for every β. The dictionary is
+// w[component][bin] (one spectral atom per row) and the activations are
+// h[component][frame]; the dictionary is learned from a seeded random start
+// ([NMF.Fit]), learned from a supplied start, or supplied and held fixed
+// ([NMF.FitActivations], [NMF.FitInto]). Learned atoms are normalised to
+// unit sum, data and model are floored at a small ε so that zeros stay
+// finite, and the iteration stops at an iteration limit or a relative cost
+// decrease. [Reconstruct] and [ReconstructComponents] return W·H and the
+// per-component models in the layout of V, ready for [SoftMasks]. There are
+// no sparsity or smoothness penalties and no convolutive model (NMFD,
+// Smaragdis 2004). An [NMF] holds scratch buffers and must not be used
+// concurrently; [NMF.Clone] returns an independent copy.
 //
 // # Centre extraction
 //

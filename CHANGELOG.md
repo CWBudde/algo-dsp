@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `dsp/separate`: non-negative matrix factorisation of a spectrogram,
+  `V ≈ W·H`, under the β-divergence with the majorisation–minimisation
+  multiplicative updates of Févotte & Idier (2011). `NewNMF` takes the number
+  of components and options `WithBeta` (`BetaIS`, `BetaKL`, `BetaEuclidean`
+  or any finite β), `WithMaxIterations`, `WithTolerance`, `WithFloor` and
+  `WithSeed`. `(*NMF).Fit` learns dictionary and activations from a seeded
+  random start, `(*NMF).FitActivations` keeps a supplied dictionary fixed,
+  and `(*NMF).FitInto` covers warm starts without allocating. The dictionary
+  is `w[component][bin]`, the activations are `h[component][frame]`; learned
+  atoms are normalised to unit sum. `BetaDivergence` is the cost,
+  `Reconstruct` returns `W·H`, and `ReconstructComponents` returns one model
+  per component in the layout `SoftMasks` expects. No sparsity or smoothness
+  penalties and no convolutive model.
+
 ## [v0.16.0] - 2026-12-16
 
 ### Added
