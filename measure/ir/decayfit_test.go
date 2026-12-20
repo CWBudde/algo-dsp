@@ -201,8 +201,9 @@ func TestDecayFitEvaluation(t *testing.T) {
 		t.Errorf("Length %g Step %g PeakIndex %d Start %g", fit.Length, fit.Step, fit.PeakIndex, fit.Start)
 	}
 
-	// The fitted range ends at the last of the first 90 % of the samples.
-	if want := float64(len(d)-len(d)/10) / fs; fit.End != want || fit.Points != defaultFitPoints {
+	// The fitted range ends at the last of the first 90 % of the samples;
+	// times of a decay function are index·step.
+	if want := float64(len(d)-len(d)/10) * (1 / fs); fit.End != want || fit.Points != defaultFitPoints {
 		t.Errorf("End %g (want %g), Points %d", fit.End, want, fit.Points)
 	}
 
@@ -710,6 +711,7 @@ func TestFitDecayEdgeCases(t *testing.T) {
 		{"step 0", curve, 0, 1, ErrInvalidTime},
 		{"step NaN", curve, math.NaN(), 1, ErrInvalidTime},
 		{"step +Inf", curve, math.Inf(1), 1, ErrInvalidTime},
+		{"step with infinite reciprocal", curve, 1e-310, 1, ErrInvalidTime},
 		{"slopes", curve, 1 / fs, 5, ErrSlopeCount},
 		{"NaN", append(slices.Clone(curve), math.NaN()), 1 / fs, 1, ErrNonFinite},
 		{"negative", append(slices.Clone(curve), -1), 1 / fs, 1, ErrNegativeDecay},
@@ -863,4 +865,198 @@ func TestFitDecayOptions(t *testing.T) {
 	if _, err := a.FitDecay(h, 1, WithFitStartTime(100)); !errors.Is(err, ErrTooShort) {
 		t.Errorf("start beyond the end: %v", err)
 	}
+}
+
+// The fit does not depend on the scale of the input: the decay times are
+// the same, and the amplitudes and the noise power scale with the square of
+// the input (or with the curve), until that square leaves the float64
+// range.
+func TestFitDecayScale(t *testing.T) {
+	t.Parallel()
+
+	const fs = 48000.0
+
+	h := makeNoisyDecay(fs, 0.8, -50, noisyDuration(0.8, -50), 2)
+	a := NewAnalyzer(fs)
+
+	// The scaling changes the rounding, and the rounding where the solver
+	// stops: measured, the parameters of a weak second term (TauError 3.4)
+	// move by up to 7e-8, the others by less than 1e-10.
+	const tol = 1e-6
+
+	for slopes := 1; slopes <= 2; slopes++ {
+		ref, err := a.FitDecay(h, slopes)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, g := range []float64{1e-160, 1e-100, 1e100, 1e150, 1e155} {
+			scaled := make([]float64, len(h))
+			for i, v := range h {
+				scaled[i] = g * v
+			}
+
+			got, err := a.FitDecay(scaled, slopes)
+			if err != nil {
+				t.Fatalf("slopes %d, gain %g: %v", slopes, g, err)
+			}
+
+			// The power gain g² of 1e155 overflows: the amplitudes are +Inf.
+			// Below the smallest normal float64 (gain 1e-160) they keep only
+			// a few digits.
+			gain2 := g * g
+
+			for i := range ref.Terms {
+				want := ref.Terms[i].Amplitude * gain2
+				ampTol := tol
+
+				if want < 0x1p-1022 {
+					ampTol = 1e-3
+				}
+
+				if relErr(got.Terms[i].T60, ref.Terms[i].T60) > tol ||
+					(!math.IsInf(gain2, 1) && relErr(got.Terms[i].Amplitude, want) > ampTol) ||
+					(math.IsInf(gain2, 1) && !math.IsInf(got.Terms[i].Amplitude, 1)) {
+					t.Errorf("slopes %d, gain %g, term %d: %+v, want T60 %g, amplitude %g", slopes, g, i,
+						got.Terms[i], ref.Terms[i].T60, ref.Terms[i].Amplitude*gain2)
+				}
+			}
+		}
+
+		e := make([]float64, len(h))
+		for i, v := range h {
+			e[i] = v * v
+		}
+
+		curve := backwardSum(e)
+
+		cref, err := FitDecayFunction(curve, 1/fs, slopes)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for i := range curve {
+			curve[i] *= 1e300
+		}
+
+		got, err := FitDecayFunction(curve, 1/fs, slopes)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for i := range cref.Terms {
+			if relErr(got.Terms[i].T60, cref.Terms[i].T60) > tol || relErr(got.Terms[i].Amplitude, cref.Terms[i].Amplitude*1e300) > tol {
+				t.Errorf("FitDecayFunction slopes %d ×1e300, term %d: %+v, want %+v", slopes, i, got.Terms[i], cref.Terms[i])
+			}
+		}
+	}
+}
+
+// A tail of subnormal energies whose mean rounds to 0 used to send Lundeby
+// into a recursion without end (a fatal stack overflow). It now counts as
+// digital silence; on this signal the silent-tail fit finds no decay in the
+// subnormal block levels, while FitDecay, which scales the IR first, fits it.
+func TestLundebySubnormalTail(t *testing.T) {
+	t.Parallel()
+
+	const fs = 48000.0
+
+	h := make([]float64, 48000)
+	for i := range h {
+		h[i] = 1e-160 * math.Exp(-float64(i)/4000) * math.Sin(1.3*float64(i))
+	}
+
+	a := NewAnalyzer(fs)
+
+	if _, err := a.Lundeby(h); !errors.Is(err, ErrNoDecay) {
+		t.Errorf("Lundeby: %v, want ErrNoDecay", err)
+	}
+
+	// The amplitude decays with a time constant of 4000 samples, the
+	// energy with half of it.
+	fit, err := a.FitDecay(h, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := 2000 / fs * ln10e6; relErr(fit.Terms[0].T60, want) > 0.01 {
+		t.Errorf("FitDecay T60 %.4f, want %.4f", fit.Terms[0].T60, want)
+	}
+}
+
+// FitDecayFunction leaves zeros inside the curve out of the fit, and counts
+// the negative differences of a curve that is not monotonic as 0 for the
+// starting values.
+func TestFitDecayFunctionIrregularCurves(t *testing.T) {
+	t.Parallel()
+
+	const fs = 48000.0
+
+	d := backwardSum(modelEnergy(fs, int(2*fs), []float64{1}, []float64{0.6}, 1e-5))
+
+	ref, err := FitDecayFunction(d, 1/fs, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A zero at a fitted point (the 34th of 100 over samples 0…86400).
+	holed := slices.Clone(d)
+	holed[28800] = 0
+
+	got, err := FitDecayFunction(holed, 1/fs, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Points != ref.Points-1 || relErr(got.Terms[0].T60, 0.6) > 1e-9 || relErr(got.NoisePower, 1e-5) > 1e-9 {
+		t.Errorf("interior zero: Points %d (want %d), T60 %.12g, N %g", got.Points, ref.Points-1, got.Terms[0].T60, got.NoisePower)
+	}
+
+	// A curve that rises by 1 % at one sample: one negative difference.
+	bumped := slices.Clone(d)
+	bumped[30000] *= 1.01
+
+	got, err = FitDecayFunction(bumped, 1/fs, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Measured: T60 within 0.01 % (one point off by 0.04 dB, if fitted).
+	if relErr(got.Terms[0].T60, 0.6) > 1e-3 {
+		t.Errorf("non-monotonic curve: T60 %.6f", got.Terms[0].T60)
+	}
+}
+
+// A sole candidate term whose time constant the data do not determine is
+// not resolved. The data: a slow term seen over a range far shorter than its
+// time constant, with fluctuations, so that ln A and ln τ act almost alike.
+func TestDecayTermsUnresolvedByTauError(t *testing.T) {
+	t.Parallel()
+
+	m := decayModel{total: 1e6, dt: 1e-5, slopes: 1}
+	x := []float64{0, math.Log(1e5 * m.dt)}
+	rng := rand.New(rand.NewPCG(1, 1))
+
+	for j := range 50 {
+		m.k = append(m.k, float64(2*j))
+	}
+
+	m.target = make([]float64, len(m.k))
+	r := make([]float64, len(m.k))
+	m.residual(x, r)
+
+	var sse float64
+
+	for j := range m.target {
+		noise := 0.01 * rng.NormFloat64()
+		m.target[j] = -r[j] + noise // residual at x becomes −noise
+		sse += noise * noise
+	}
+
+	terms := m.terms(x, sse, m.total*m.dt)
+	if len(terms) != 1 || terms[0].Resolved || !(terms[0].TauError > maxTauError) || terms[0].Share != 1 {
+		t.Errorf("terms = %+v, want one unresolved term with TauError > %g", terms, float64(maxTauError))
+	}
+
+	t.Logf("TauError %.3g", terms[0].TauError)
 }

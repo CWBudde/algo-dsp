@@ -49,6 +49,11 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- `measure/ir`: `Lundeby`, `CompensatedSchroederIntegral`,
+  `CompensatedDecayTimes` and `AnalyzeBands` no longer crash with a stack
+  overflow when the last 10 % of the response holds non-zero energies whose
+  mean underflows to 0 (samples below about 1e-160). Such a tail now counts
+  as digital silence.
 - `scripts/release-guard.sh`: the release gate fails when the default branch
   does not exist on `origin`. It used to skip the comparison with the remote
   branch without a word, so an unpushed branch could be tagged. The gate now

@@ -141,11 +141,12 @@ type DecayFit struct {
 	NoisePower float64
 	// ResidualRMSDB is the root mean square of the fit residuals in dB.
 	ResidualRMSDB float64
-	// Status is that of the Levenberg–Marquardt run that produced the
-	// result; Status.Converged reports whether a tolerance was met.
-	// Iterations counts the trial steps of all runs of the fit (one per
-	// start, three for two slopes, and one more when the noise term is
-	// dropped).
+	// Status is that of the last Levenberg–Marquardt run: the refit
+	// without the noise term when that term was dropped, else the run from
+	// the start that reached the lowest sum of squares. Status.Converged
+	// reports whether a tolerance was met. Iterations is the sum of the
+	// trial steps of all runs: one run per start (one start for one slope,
+	// three for two), and one more when the noise term is dropped.
 	Status     optimize.Status
 	Iterations int
 	// Start and End delimit the fitted range in seconds; Points is the
@@ -290,10 +291,11 @@ func applyFitOptions(opts []FitOption, defaultStartDB float64) fitConfig {
 // the continuous decay function of Xiang & Goggans,
 // d(t) = Σ Aᵢτᵢ(e^(−t/τᵢ) − e^(−L/τᵢ)) + N·(L − t), divided by Δ. The
 // residuals are the differences of the two in dB, on [WithFitPoints] points
-// (default 100) equally spaced in time from the start of the fit to the end
-// of the first 90 % of the integration range [0, L]. The last 10 % are left
-// out: there d falls to a few samples' worth of energy and to 0 at L, where
-// its logarithm does not exist. The default start is where d has fallen
+// (default 100) equally spaced in time from the start of the fit to the
+// sample L − round(L/10), the end of the first 90 % of the integration
+// range [0, L] in samples. The last 10 % are left out: there d falls to a
+// few samples' worth of energy and to 0 at L, where its logarithm does not
+// exist. The default start is where d has fallen
 // 5 dB below its value at the peak; see [WithFitStartLevel] and
 // [WithFitStartTime].
 //
@@ -333,6 +335,12 @@ func applyFitOptions(opts []FitOption, defaultStartDB float64) fitConfig {
 // at the peak ([WithFitStartTime](0) or a sample after it) recovers the fast
 // term of a weak-slow-term decay better.
 //
+// The fit runs on the IR scaled to a peak magnitude of 1, and the
+// amplitudes and the noise power are scaled back by the squared peak. For
+// peaks beyond about 1e±154 that square, and with it the results, overflow
+// to +Inf or lose precision as subnormal numbers and underflow to 0; the
+// decay times are not affected.
+//
 // Errors: [ErrEmptyIR], [ErrInvalidSampleRate], [ErrSlopeCount] for slopes
 // other than 1 or 2, [ErrNonFinite] for a NaN or infinite sample,
 // [ErrNoEnergy] for an all-zero IR, [ErrTooShort] when the fitted range has
@@ -363,14 +371,19 @@ func (a *Analyzer) FitDecay(ir []float64, slopes int, opts ...FitOption) (DecayF
 		return DecayFit{}, ErrNoEnergy
 	}
 
+	// The fit runs on the IR scaled to a peak of 1, so that squares of
+	// samples beyond about 1e±154 neither overflow nor underflow; the
+	// amplitudes and the noise power are scaled back at the end.
 	fromPeak := ir[peak:]
+	peakAbs := math.Abs(ir[peak])
 	energy := make([]float64, len(fromPeak))
 
 	for i, v := range fromPeak {
-		energy[i] = v * v
+		energy[i] = (v / peakAbs) * (v / peakAbs)
 	}
 
-	fit, err := a.fitEnergy(energy, nil, slopes, applyFitOptions(opts, defaultIRFitStartDB))
+	tb := timeBase{step: 1 / a.SampleRate, rate: a.SampleRate}
+	fit, err := a.fitEnergy(energy, nil, slopes, applyFitOptions(opts, defaultIRFitStartDB), tb, peakAbs*peakAbs)
 	fit.PeakIndex = peak
 
 	return fit, err
@@ -396,8 +409,12 @@ func (a *Analyzer) FitDecay(ir []float64, slopes int, opts ...FitOption) (DecayF
 // (negative differences, from a curve that is not monotonic, count as 0).
 // Everything else, the fitted range included, is as for FitDecay.
 //
+// The fit runs on the curve scaled to a maximum of 1, and the amplitudes and
+// the noise power are scaled back.
+//
 // Errors: [ErrEmptyIR] for an empty curve, [ErrInvalidTime] for a step that
-// is not positive and finite, [ErrSlopeCount], [ErrNonFinite],
+// is not positive and finite or whose reciprocal is not finite,
+// [ErrSlopeCount], [ErrNonFinite],
 // [ErrNegativeDecay] for a negative value, [ErrNoEnergy] for an all-zero
 // curve, and [ErrTooShort] and [ErrNoDecay] as for FitDecay.
 func FitDecayFunction(curve []float64, step float64, slopes int, opts ...FitOption) (DecayFit, error) {
@@ -405,7 +422,7 @@ func FitDecayFunction(curve []float64, step float64, slopes int, opts ...FitOpti
 		return DecayFit{}, ErrEmptyIR
 	}
 
-	if !(step > 0) || math.IsInf(step, 1) {
+	if !(step > 0) || math.IsInf(step, 1) || math.IsInf(1/step, 1) {
 		return DecayFit{}, ErrInvalidTime
 	}
 
@@ -423,25 +440,62 @@ func FitDecayFunction(curve []float64, step float64, slopes int, opts ...FitOpti
 		}
 	}
 
+	// Like FitDecay, the fit runs on the curve scaled to a maximum of 1.
+	scale := slices.Max(curve)
+	if scale == 0 {
+		return DecayFit{}, ErrNoEnergy
+	}
+
+	scaled := make([]float64, len(curve))
+	for k, v := range curve {
+		scaled[k] = v / scale
+	}
+
 	energy := make([]float64, len(curve))
-	for k := range curve {
+	for k := range energy {
 		next := 0.0
-		if k+1 < len(curve) {
-			next = curve[k+1]
+		if k+1 < len(scaled) {
+			next = scaled[k+1]
 		}
 
-		energy[k] = max(curve[k]-next, 0)
+		energy[k] = max(scaled[k]-next, 0)
 	}
 
 	a := Analyzer{SampleRate: 1 / step}
 
-	return a.fitEnergy(energy, curve, slopes, applyFitOptions(opts, 0))
+	return a.fitEnergy(energy, scaled, slopes, applyFitOptions(opts, 0), timeBase{step: step}, scale)
+}
+
+// timeBase converts sample indices to seconds and back: by the sample rate
+// for an impulse response, by the step for a decay function, so that times
+// that are whole in either come out exactly.
+type timeBase struct {
+	step float64 // seconds per step
+	rate float64 // steps per second; 0 for none
+}
+
+func (b timeBase) seconds(k int) float64 {
+	if b.rate > 0 {
+		return float64(k) / b.rate
+	}
+
+	return float64(k) * b.step
+}
+
+func (b timeBase) steps(seconds float64) float64 {
+	if b.rate > 0 {
+		return seconds * b.rate
+	}
+
+	return seconds / b.step
 }
 
 // fitEnergy fits the model to an energy sequence starting at t = 0. curve is
-// its backward sum, computed here when nil.
-func (a *Analyzer) fitEnergy(energy, curve []float64, slopes int, cfg fitConfig) (DecayFit, error) {
-	dt := 1 / a.SampleRate
+// its backward sum, computed here when nil. The analyzer's sample rate is
+// used for the Lundeby starting values; tb gives the times. The fitted
+// amplitudes and noise power are multiplied by scale.
+func (a *Analyzer) fitEnergy(energy, curve []float64, slopes int, cfg fitConfig, tb timeBase, scale float64) (DecayFit, error) {
+	dt := tb.step
 
 	total := 0
 
@@ -474,12 +528,12 @@ func (a *Analyzer) fitEnergy(energy, curve []float64, slopes int, cfg fitConfig)
 	}
 
 	energy = energy[:total]
-	fit := DecayFit{Step: dt, Length: float64(total) / a.SampleRate}
+	fit := DecayFit{Step: dt, Length: tb.seconds(total)}
 
 	// At least two points per parameter: checked for the model without
 	// noise before the starting values are sought, and again once it is
 	// known whether the model has a noise term.
-	idx := fitIndices(curve, cfg, dt)
+	idx := fitIndices(curve, cfg, tb)
 	if len(idx) < 2*2*slopes {
 		return fit, ErrTooShort
 	}
@@ -548,6 +602,9 @@ func (a *Analyzer) fitEnergy(energy, curve []float64, slopes int, cfg fitConfig)
 	}
 
 	fit.Terms = m.terms(x, res.SumSquares, fit.Length)
+	for i := range fit.Terms {
+		fit.Terms[i].Amplitude *= scale
+	}
 
 	slices.SortFunc(fit.Terms, func(p, q DecayTerm) int {
 		switch {
@@ -561,14 +618,14 @@ func (a *Analyzer) fitEnergy(energy, curve []float64, slopes int, cfg fitConfig)
 	})
 
 	if m.noise {
-		fit.NoisePower = math.Exp(x[2*slopes])
+		fit.NoisePower = math.Exp(x[2*slopes]) * scale
 	}
 
 	fit.ResidualRMSDB = math.Sqrt(res.SumSquares / float64(len(idx)))
 	fit.Status = res.Status
 	fit.Iterations = iterations
-	fit.Start = float64(idx[0]) / a.SampleRate
-	fit.End = float64(idx[len(idx)-1]) / a.SampleRate
+	fit.Start = tb.seconds(idx[0])
+	fit.End = tb.seconds(idx[len(idx)-1])
 	fit.Points = len(idx)
 
 	return fit, nil
@@ -578,7 +635,7 @@ func (a *Analyzer) fitEnergy(energy, curve []float64, slopes int, cfg fitConfig)
 // cfg.points indices equally spaced from the start of the fit to the end of
 // the first 1 − fitTailFraction of the curve, without those where the
 // curve is not positive.
-func fitIndices(curve []float64, cfg fitConfig, dt float64) []int {
+func fitIndices(curve []float64, cfg fitConfig, tb timeBase) []int {
 	total := len(curve)
 	last := total - max(1, int(math.Round(fitTailFraction*float64(total))))
 
@@ -586,7 +643,7 @@ func fitIndices(curve []float64, cfg fitConfig, dt float64) []int {
 
 	switch {
 	case cfg.startSet:
-		first = clampSamples(cfg.startTime/dt, total)
+		first = clampSamples(tb.steps(cfg.startTime), total)
 	case cfg.startDB > 0:
 		limit := curve[0] * math.Pow(10, -cfg.startDB/10)
 		first = total
@@ -860,6 +917,17 @@ func (m *decayModel) standardErrors(x []float64, sse float64, free []bool) []flo
 		}
 
 		norms[p] = math.Sqrt(sum)
+	}
+
+	for _, norm := range norms {
+		if !(norm > 0) || math.IsInf(norm, 1) {
+			// A column that is zero or not finite: no inverse.
+			for _, c := range cols {
+				out[c] = math.Inf(1)
+			}
+
+			return out
+		}
 	}
 
 	gram := make([]float64, nf*nf)
