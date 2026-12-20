@@ -119,6 +119,76 @@ type DecayTerm struct {
 	Resolved bool
 }
 
+// FitStatus says why the solver of a decay fit stopped. It is this package's
+// own type, so the solver behind the fit is not part of the API.
+type FitStatus int
+
+const (
+	// FitStatusNone is the zero value: no fit has run.
+	FitStatusNone FitStatus = iota
+	// FitGradientTolerance means the gradient of the sum of squares became
+	// small enough: the parameters are stationary to the solver's tolerance.
+	FitGradientTolerance
+	// FitFunctionTolerance means the last step reduced the sum of squares
+	// by no more than the solver's relative tolerance.
+	FitFunctionTolerance
+	// FitStepTolerance means the step became smaller than the solver's
+	// tolerance, relative to the parameters.
+	FitStepTolerance
+	// FitMaxIterations means the iteration limit was reached first: the
+	// result is the best point so far, not a minimum.
+	FitMaxIterations
+	// FitNoProgress means the solver found no step that improves the fit
+	// before a tolerance was met.
+	FitNoProgress
+)
+
+// Converged reports whether the solver stopped because a tolerance was met,
+// as opposed to a limit or a failure.
+func (s FitStatus) Converged() bool {
+	return s == FitGradientTolerance || s == FitFunctionTolerance || s == FitStepTolerance
+}
+
+// String returns a short description of the status.
+func (s FitStatus) String() string {
+	switch s {
+	case FitStatusNone:
+		return "none"
+	case FitGradientTolerance:
+		return "gradient tolerance reached"
+	case FitFunctionTolerance:
+		return "function tolerance reached"
+	case FitStepTolerance:
+		return "step tolerance reached"
+	case FitMaxIterations:
+		return "iteration limit reached"
+	case FitNoProgress:
+		return "no further progress"
+	default:
+		return fmt.Sprintf("FitStatus(%d)", int(s))
+	}
+}
+
+// fitStatus maps the status of the Levenberg–Marquardt solver to FitStatus.
+// A status this package does not know counts as no progress, so a new
+// stopping test of the solver is never reported as convergence.
+func fitStatus(s optimize.Status) FitStatus {
+	switch s {
+	case optimize.StatusNone:
+		return FitStatusNone
+	case optimize.StatusGradientTolerance:
+		return FitGradientTolerance
+	case optimize.StatusFunctionTolerance:
+		return FitFunctionTolerance
+	case optimize.StatusStepTolerance:
+		return FitStepTolerance
+	case optimize.StatusMaxIterations:
+		return FitMaxIterations
+	default:
+		return FitNoProgress
+	}
+}
+
 // DecayFit is the result of [Analyzer.FitDecay] and [FitDecayFunction]: the
 // energy envelope
 //
@@ -147,7 +217,7 @@ type DecayFit struct {
 	// reports whether a tolerance was met. Iterations is the sum of the
 	// trial steps of all runs: one run per start (one start for one slope,
 	// three for two), and one more when the noise term is dropped.
-	Status     optimize.Status
+	Status     FitStatus
 	Iterations int
 	// Start and End delimit the fitted range in seconds; Points is the
 	// number of time points in it.
@@ -352,7 +422,8 @@ func (a *Analyzer) FitDecay(ir []float64, slopes int, opts ...FitOption) (DecayF
 		return DecayFit{}, ErrEmptyIR
 	}
 
-	if a.SampleRate <= 0 {
+	// Written so that a NaN fails too.
+	if !(a.SampleRate > 0) || math.IsInf(a.SampleRate, 0) {
 		return DecayFit{}, ErrInvalidSampleRate
 	}
 
@@ -622,7 +693,7 @@ func (a *Analyzer) fitEnergy(energy, curve []float64, slopes int, cfg fitConfig,
 	}
 
 	fit.ResidualRMSDB = math.Sqrt(res.SumSquares / float64(len(idx)))
-	fit.Status = res.Status
+	fit.Status = fitStatus(res.Status)
 	fit.Iterations = iterations
 	fit.Start = tb.seconds(idx[0])
 	fit.End = tb.seconds(idx[len(idx)-1])

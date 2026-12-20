@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/cwbudde/algo-dsp/dsp/filter/bank"
+	"github.com/cwbudde/algo-linalg/optimize"
 )
 
 // modelEnergy returns e[n] = N + Σ amps[i]·exp(−t·ln10⁶/t60s[i]), t = n/fs,
@@ -640,6 +641,9 @@ func TestFitDecayEdgeCases(t *testing.T) {
 	}{
 		{"empty", nil, 1, a, ErrEmptyIR},
 		{"sample rate", decay, 1, &Analyzer{}, ErrInvalidSampleRate},
+		{"NaN sample rate", decay, 1, &Analyzer{SampleRate: math.NaN()}, ErrInvalidSampleRate},
+		{"infinite sample rate", decay, 1, &Analyzer{SampleRate: math.Inf(1)}, ErrInvalidSampleRate},
+		{"negative sample rate", decay, 1, &Analyzer{SampleRate: -48000}, ErrInvalidSampleRate},
 		{"slopes 0", decay, 0, a, ErrSlopeCount},
 		{"slopes 3", decay, 3, a, ErrSlopeCount},
 		{"all zeros", make([]float64, 1000), 1, a, ErrNoEnergy},
@@ -1059,4 +1063,43 @@ func TestDecayTermsUnresolvedByTauError(t *testing.T) {
 	}
 
 	t.Logf("TauError %.3g", terms[0].TauError)
+}
+
+// TestFitStatus pins the mapping from the solver's status: every status of
+// algo-linalg has its own FitStatus with the same meaning of Converged and
+// the same text, and an unknown one is not reported as convergence.
+func TestFitStatus(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		in   optimize.Status
+		want FitStatus
+	}{
+		{optimize.StatusNone, FitStatusNone},
+		{optimize.StatusGradientTolerance, FitGradientTolerance},
+		{optimize.StatusFunctionTolerance, FitFunctionTolerance},
+		{optimize.StatusStepTolerance, FitStepTolerance},
+		{optimize.StatusMaxIterations, FitMaxIterations},
+		{optimize.StatusNoProgress, FitNoProgress},
+	}
+
+	for _, c := range cases {
+		got := fitStatus(c.in)
+		if got != c.want || got.Converged() != c.in.Converged() || got.String() != c.in.String() {
+			t.Errorf("%v: got %v (converged %v), want %v (converged %v)", c.in, got, got.Converged(), c.want, c.in.Converged())
+		}
+	}
+
+	if got := fitStatus(optimize.Status(99)); got != FitNoProgress || got.Converged() {
+		t.Errorf("unknown status: got %v, want no progress", got)
+	}
+
+	if got := FitStatus(99).String(); got != "FitStatus(99)" {
+		t.Errorf("String of an unknown status: %q", got)
+	}
+
+	var zero DecayFit
+	if zero.Status != FitStatusNone || zero.Status.Converged() {
+		t.Errorf("zero DecayFit: status %v", zero.Status)
+	}
 }
