@@ -1,6 +1,8 @@
 package spectrum
 
 import (
+	"fmt"
+	"math"
 	"math/cmplx"
 	"testing"
 )
@@ -212,6 +214,66 @@ func BenchmarkPowerNaive(b *testing.B) {
 
 			for i := 0; i < b.N; i++ {
 				_ = powerNaive(inData)
+			}
+		})
+	}
+}
+
+// smoothBenchInput returns a uniform FFT grid without DC (bins 1..n of an
+// FFT of 2(n-1) points at 48 kHz) and a power spectrum that falls by 100 dB
+// over the grid with a ripple on top.
+func smoothBenchInput(n int) (freq, values []float64) {
+	freq = make([]float64, n)
+	values = make([]float64, n)
+	df := 48000 / float64(2*(n-1))
+
+	for k := range n {
+		freq[k] = float64(k+1) * df
+		values[k] = math.Pow(10, -10*float64(k)/float64(n)) * (1.5 + math.Sin(0.37*float64(k)))
+	}
+
+	return freq, values
+}
+
+var smoothBenchCases = []struct {
+	bins     int
+	fraction int
+}{
+	{1 << 12, 1}, {1 << 12, 3}, {1 << 12, 48},
+	{1 << 16, 1}, {1 << 16, 3}, {1 << 16, 48},
+	{131073, 1}, {131073, 3}, {131073, 48},
+}
+
+func BenchmarkSmoothFractionalOctave(b *testing.B) {
+	for _, tc := range smoothBenchCases {
+		b.Run(fmt.Sprintf("bins=%d/fraction=%d", tc.bins, tc.fraction), func(b *testing.B) {
+			freq, values := smoothBenchInput(tc.bins)
+
+			b.SetBytes(int64(tc.bins * 8))
+			b.ResetTimer()
+
+			for b.Loop() {
+				if _, err := SmoothFractionalOctave(freq, values, tc.fraction); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkSmoothFractionalOctaveInto(b *testing.B) {
+	for _, tc := range smoothBenchCases {
+		b.Run(fmt.Sprintf("bins=%d/fraction=%d", tc.bins, tc.fraction), func(b *testing.B) {
+			freq, values := smoothBenchInput(tc.bins)
+			dst := make([]float64, tc.bins)
+
+			b.SetBytes(int64(tc.bins * 8))
+			b.ResetTimer()
+
+			for b.Loop() {
+				if err := SmoothFractionalOctaveInto(dst, freq, values, tc.fraction); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}
