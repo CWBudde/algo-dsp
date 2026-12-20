@@ -2,6 +2,8 @@ github.com/cwbudde/algo-approx v0.2.0 h1:XVd8THKkpJBAEFJh2TUPBDx8UsHNV5ktjDCXrnm
 github.com/cwbudde/algo-approx v0.2.0/go.mod h1:iqvmR8xtzQ0z9VefP1sf+96dEuMAtbzshIM7e7b2lH4=
 github.com/cwbudde/algo-fft v0.8.0 h1:kmjmSYdYYC0cELjORwUV5Qd02KQB91sTLFC4ifm07D4=
 github.com/cwbudde/algo-fft v0.8.0/go.mod h1:H5rJ7JNXvhe3kT4yc41TJB9DEnO7KlhHN7toLO+ZZXU=
+github.com/cwbudde/algo-linalg v0.1.0 h1:b2dpwipDUtQla23zFEGBnFsmvKP0QH2fJkiDCJ6Axvs=
+github.com/cwbudde/algo-linalg v0.1.0/go.mod h1:vAxCWezLFc52WxVk6lR8LoKkTN3fd30Lj9Fm+7/jbbE=
 github.com/cwbudde/algo-vecmath v0.1.3 h1:lzXRUI1XP/RLgyCfSPGvAB7HFEU4bjQtZdfel6ZUjjw=
 github.com/cwbudde/algo-vecmath v0.1.3/go.mod h1:lc9dLv41D4RCmhXG/CsIesfJXmONI7pQXcFrkxQSfeQ=
 golang.org/x/sys v0.40.0 h1:DBZZqJ2Rkml6QMQsZywtnjnnGvHza6BTfYFWY9kjEWQ=
