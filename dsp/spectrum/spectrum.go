@@ -302,7 +302,9 @@ func InterpolateLinear(x, y, queryX []float64) ([]float64, error) {
 //
 // Each band sum is accumulated exactly and rounded once to float64 before
 // the division by the bin count, so every output differs from the exact band
-// mean m by less than 2.3e-16·|m| (two roundings, 2^-52 + 2^-106). Loud bins
+// mean m by less than 2.3e-16·|m| (two roundings, 2^-52 + 2^-106) when m and
+// the band sum lie in the normal range of float64; a subnormal m is off by
+// at most one rounding of the division in absolute terms. Loud bins
 // that have left the band leave no error behind. Versions up to v0.18.0
 // summed every band sequentially; the results differ from theirs by the
 // rounding error of that sum, at most 1.3e-12·mean(|v|) of the band in the

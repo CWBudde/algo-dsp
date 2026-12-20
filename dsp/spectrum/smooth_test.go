@@ -388,6 +388,50 @@ func TestExactSumRounding(t *testing.T) {
 	}
 }
 
+// TestExactSumPeriodicNormalize drives the accumulator through the
+// normalization that add performs every 2^28 calls, without making them.
+func TestExactSumPeriodicNormalize(t *testing.T) {
+	values := []float64{math.MaxFloat64 / 8, 3, -1e-300}
+
+	var acc exactSum
+	acc.setRange(values)
+
+	// Load every limb close to the limit of what 2^28 additions can reach
+	// before normalize must run.
+	acc.limb[acc.lo] = 1 << 59
+	acc.limb[acc.lo+1] = -(1 << 59)
+	acc.adds = 1<<28 - 1
+
+	exact := new(big.Float).SetPrec(2400)
+	exact.Add(exact, new(big.Float).SetMantExp(big.NewFloat(1<<59), 32*acc.lo-exactExpOffset))
+	exact.Sub(exact, new(big.Float).SetMantExp(big.NewFloat(1<<59), 32*(acc.lo+1)-exactExpOffset))
+
+	for i, v := range values {
+		acc.add(v, false)
+		exact.Add(exact, big.NewFloat(v))
+
+		if i > 0 {
+			continue
+		}
+
+		// The first add is call number 2^28 and must have normalized.
+		if acc.adds != 0 {
+			t.Fatalf("adds = %d: the periodic normalize did not run", acc.adds)
+		}
+
+		for k := acc.lo; k < acc.hi; k++ {
+			if acc.limb[k] < 0 || acc.limb[k] >= 1<<32 {
+				t.Fatalf("limb %d = %d after normalize", k, acc.limb[k])
+			}
+		}
+	}
+
+	want, _ := exact.Float64()
+	if got := acc.float64(); got != want {
+		t.Fatalf("sum %v, want %v", got, want)
+	}
+}
+
 // TestSmoothFractionalOctaveExactRounding pins the documented bound: every
 // output is the exact window sum rounded once to float64, divided by the bin
 // count, bit for bit, so it lies within 2^-52 of the exact window mean
