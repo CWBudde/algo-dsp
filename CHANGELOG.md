@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [v0.19.0] - 2026-12-20
+
 ### Added
 
 - `measure/ir`: `Analyzer.FitDecay` fits the decay-plus-noise model
