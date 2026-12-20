@@ -294,6 +294,26 @@ func InterpolateLinear(x, y, queryX []float64) ([]float64, error) {
 //
 // freqHz and values must have equal length and freqHz must be strictly
 // increasing with positive values.
+//
+// The band of bin i holds every bin k with freqHz[i]/h <= freqHz[k] <=
+// freqHz[i]·h, h = 2^(1/(2·fraction)). The cost is O(len(values)) whatever
+// fraction is: the band edges only move forward, and the band sum is updated
+// by the bins that enter and leave the band.
+//
+// Each band sum is accumulated exactly and rounded once to float64 before
+// the division by the bin count, so every output differs from the exact band
+// mean m by less than 2.3e-16·|m| (two roundings, 2^-52 + 2^-106). Loud bins
+// that have left the band leave no error behind. Versions up to v0.18.0
+// summed every band sequentially; the results differ from theirs by the
+// rounding error of that sum, at most 1.3e-12·mean(|v|) of the band in the
+// measured cases (2^10 to 2^20 bins, uniform and logarithmic grids, power
+// spectra over 300 dB, fraction 1 to 48; the largest, 5.53e3·2^-52, for a
+// spectrum falling by 300 dB over 2^20 bins).
+//
+// A NaN in a band gives NaN, as does a band with both +Inf and -Inf; a band
+// with one infinity gives that infinity. A band whose finite values sum to
+// more than the float64 range gives ±Inf. A single NaN frequency is accepted
+// and returns the value unchanged.
 func SmoothFractionalOctave(freqHz, values []float64, fraction int) ([]float64, error) {
 	if len(freqHz) == 0 || len(values) == 0 {
 		return nil, fmt.Errorf("fractional-octave smoothing requires non-empty inputs")
@@ -318,27 +338,7 @@ func SmoothFractionalOctave(freqHz, values []float64, fraction int) ([]float64, 
 	}
 
 	out := make([]float64, len(values))
-	halfBand := math.Pow(2, 1/(2*float64(fraction)))
-
-	for i, f := range freqHz {
-		fLo := f / halfBand
-		fHi := f * halfBand
-
-		i0 := sort.Search(len(freqHz), func(k int) bool { return freqHz[k] >= fLo })
-
-		i1 := sort.Search(len(freqHz), func(k int) bool { return freqHz[k] > fHi })
-		if i0 >= i1 {
-			out[i] = values[i]
-			continue
-		}
-
-		sum := 0.0
-		for j := i0; j < i1; j++ {
-			sum += values[j]
-		}
-
-		out[i] = sum / float64(i1-i0)
-	}
+	smoothFractionalOctaveCore(out, freqHz, values, fraction)
 
 	return out, nil
 }
