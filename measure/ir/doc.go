@@ -28,6 +28,19 @@
 //   - [Analyzer.AnalyzeBands]: the metrics of [Analyzer.Analyze] and the
 //     compensated decay times per octave or fractional-octave band, using a
 //     filter bank from package dsp/filter/bank.
+//   - [Analyzer.FitDecay] and [FitDecayFunction]: a decay-plus-noise model
+//     Σ Aᵢ·e^(−t/τᵢ) + N with one or two exponential terms, fitted by
+//     Levenberg–Marquardt to the Schroeder backward integral of an impulse
+//     response or to a backward integral the caller supplies (Xiang &
+//     Goggans, 2001, "Evaluation of decay times in coupled spaces: Bayesian
+//     parameter estimation", JASA 110; Xiang & Goggans, 2003, "Evaluation
+//     of decay times in coupled spaces: Bayesian decay model selection",
+//     JASA 113; Schroeder, 1965). The fit is to the integral, not to the
+//     block-averaged energy envelope of Karjalainen, Antsalo, Mäkivirta,
+//     Peltonen & Välimäki (2002, "Estimation of modal decay parameters from
+//     noisy response measurements", JAES 50); the result marks the terms the
+//     data do not determine, and no choice between one and two slopes is
+//     made.
 //
 // The plain [Analyzer.Analyze], [Analyzer.SchroederIntegral] and
 // [Analyzer.RT60] integrate to the end of the IR and include any noise floor.
