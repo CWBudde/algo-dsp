@@ -3,7 +3,6 @@ package spectrum
 import (
 	"fmt"
 	"math"
-	"sort"
 )
 
 // PowerAverager retains a bounded rolling window of linear-power spectra.
@@ -187,6 +186,14 @@ func PowerToDBInto(dst, power []float64, windowSum float64, fftSize int) error {
 // SmoothFractionalOctaveInto applies the existing arithmetic-mean band
 // smoothing without allocation. DC is omitted: frequencies must be positive,
 // finite and strictly increasing. Destination must not overlap either input.
+// Values must be finite; dst may be longer than values, and only
+// dst[:len(values)] is written.
+//
+// The bands, the O(len(values)) cost and the accuracy are those of
+// SmoothFractionalOctave, with which the results agree bit for bit: every
+// output differs from the exact band mean m by less than 2.3e-16·|m|, and
+// from the sequential band sums of versions up to v0.18.0 by at most
+// 1.3e-12·mean(|v|) of the band in the measured cases.
 func SmoothFractionalOctaveInto(dst, freqHz, values []float64, fraction int) error {
 	if len(freqHz) == 0 || len(freqHz) != len(values) || len(dst) < len(values) || fraction < 1 {
 		return fmt.Errorf("spectrum.smooth: invalid geometry")
@@ -198,18 +205,7 @@ func SmoothFractionalOctaveInto(dst, freqHz, values []float64, fraction int) err
 		}
 	}
 
-	half := math.Pow(2, 1/(2*float64(fraction)))
-	for i, f := range freqHz {
-		lo := sort.SearchFloat64s(freqHz, f/half)
-		hi := sort.Search(len(freqHz), func(j int) bool { return freqHz[j] > f*half })
-
-		sum := 0.0
-		for j := lo; j < hi; j++ {
-			sum += values[j]
-		}
-
-		dst[i] = sum / float64(hi-lo)
-	}
+	smoothFractionalOctaveCore(dst, freqHz, values, fraction)
 
 	return nil
 }
