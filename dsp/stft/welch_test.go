@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"math/cmplx"
+	"slices"
 	"testing"
 
 	"github.com/cwbudde/algo-dsp/dsp/stft"
@@ -405,6 +406,77 @@ func TestWelchErrors(t *testing.T) {
 	_, err = sparse.Welch([]float64{1})
 	if !errors.Is(err, stft.ErrWindowSumZero) {
 		t.Errorf("window zero on the signal: error = %v, want ErrWindowSumZero", err)
+	}
+}
+
+// TestWelchIntoOverlap pins that a destination on the samples of the signal is
+// refused before anything is written: the bins are summed while the frames are
+// read, so the first write would already change the signal.
+func TestWelchIntoOverlap(t *testing.T) {
+	t.Parallel()
+
+	s, err := stft.New(64, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const n = 200
+
+	bins := s.Bins()
+	buf := testutil.DeterministicNoise(3, 1, bins+n)
+	want := slices.Clone(buf)
+
+	for _, tc := range []struct {
+		name string
+		dst  []float64
+		x    []float64
+	}{
+		{name: "dst at the start of x", dst: buf[:bins], x: buf[:n]},
+		{name: "dst inside x", dst: buf[50 : 50+bins], x: buf[:n]},
+		{name: "last bin on the first sample", dst: buf[:bins], x: buf[bins-1 : bins-1+n]},
+		{name: "x inside dst", dst: buf[:bins], x: buf[10:11]},
+	} {
+		err = s.WelchInto(tc.dst, tc.x)
+		if !errors.Is(err, stft.ErrOverlap) {
+			t.Errorf("%s: error = %v, want ErrOverlap", tc.name, err)
+		}
+
+		if !slices.Equal(buf, want) {
+			t.Fatalf("%s: the buffer was changed", tc.name)
+		}
+	}
+
+	// Only dst[:Bins()] is written. A destination that reaches the signal
+	// behind its bins, or that only shares the array with it, is accepted and
+	// gives the periodogram of the untouched signal.
+	x := buf[bins:]
+
+	ref, err := s.Welch(slices.Clone(x))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		dst  []float64
+	}{
+		{name: "dst ends where x begins", dst: buf[:bins]},
+		{name: "dst reaches x behind its bins", dst: buf[:bins+10]},
+	} {
+		copy(buf, want)
+
+		err = s.WelchInto(tc.dst, x)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+
+		if !slices.Equal(tc.dst[:bins], ref) {
+			t.Errorf("%s: bins differ from those of a destination of its own", tc.name)
+		}
+
+		if !slices.Equal(x, want[bins:]) {
+			t.Errorf("%s: the signal was changed", tc.name)
+		}
 	}
 }
 

@@ -40,7 +40,8 @@ All notable changes to this project are documented in this file.
   counts with the part of its window that lies on it, so a signal shorter
   than one frame is read at its level (0.998 variances for 100 samples under
   a window of 1024; 0.123 if every frame counted with its whole window).
-  `WelchInto` does not allocate. New error: `ErrNoFrame`.
+  `WelchInto` does not allocate and refuses a destination that shares samples
+  with the signal. New errors: `ErrNoFrame`, `ErrOverlap`.
 
 ### Changed
 
