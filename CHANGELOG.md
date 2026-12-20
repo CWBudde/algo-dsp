@@ -29,6 +29,18 @@ All notable changes to this project are documented in this file.
   peak-to-noise; two slopes are recovered when τ₂/τ₁ ≥ 2 and the slow term
   dominates over at least 10 dB above the noise. New errors:
   `ErrNonFinite`, `ErrNegativeDecay`, `ErrSlopeCount`, `ErrTooShort`.
+- `dsp/stft`: `Transform.Welch` and `Transform.WelchInto` return the averaged
+  periodogram of a signal (Welch 1967): the squared magnitudes of its
+  windowed frames, summed and divided by the energy of the window over the
+  samples the frames hold, with the window, the hop and the padding of the
+  transform. White noise of variance σ² reads σ² per bin; a sine of
+  amplitude A at a bin centre reads A²·nfft/6 under the default periodic
+  Hann window. With `PadZero` the frames run to the first centre that is not
+  below the end of the signal, and a frame that reaches past the signal
+  counts with the part of its window that lies on it, so a signal shorter
+  than one frame is read at its level (0.998 variances for 100 samples under
+  a window of 1024; 0.123 if every frame counted with its whole window).
+  `WelchInto` does not allocate. New error: `ErrNoFrame`.
 
 ### Changed
 
