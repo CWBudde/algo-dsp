@@ -4,6 +4,23 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `dsp/spectrum`: `SmoothFractionalOctave` and `SmoothFractionalOctaveInto`
+  cost O(bins) whatever the fraction is. They summed every band anew, which
+  costs O(bins × band width), and found the band edges by binary search; the
+  edges now only move forward and the band sum is updated by the bins that
+  enter and leave the band. The bands are the same bins as before. For
+  131073 bins of a uniform FFT grid at fraction 1, a call takes 4.4 ms
+  instead of 4.1 s (930 times faster; 340 times at fraction 3, 25 times at
+  fraction 48; darwin/arm64). The band sum is accumulated exactly and rounded
+  once, so every output differs from the exact band mean m by less than
+  2.3e-16·|m|. A plain running sum would lose quiet bands after loud ones to
+  cancellation. Results differ from the earlier sequential sums by the
+  rounding error of those sums, at most 1.3e-12 of the mean absolute value of
+  the band in the measured cases (spectra over 300 dB, up to 2^20 bins).
+  Signatures, validation, errors and allocation behaviour are unchanged.
+
 ### Fixed
 
 - `scripts/release-guard.sh`: the release gate fails when the default branch
