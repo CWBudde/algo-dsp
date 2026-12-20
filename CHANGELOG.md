@@ -15,7 +15,9 @@ All notable changes to this project are documented in this file.
   instead of 4.1 s (930 times faster; 340 times at fraction 3, 25 times at
   fraction 48; darwin/arm64). The band sum is accumulated exactly and rounded
   once, so every output differs from the exact band mean m by less than
-  2.3e-16·|m|. A plain running sum would lose quiet bands after loud ones to
+  2.3e-16·|m| when m and the band sum lie in the normal range of float64 (a
+  subnormal m is off by at most one rounding of the division, and a band
+  sum beyond the float64 range gives ±Inf). A plain running sum would lose quiet bands after loud ones to
   cancellation. Results differ from the earlier sequential sums by the
   rounding error of those sums, at most 1.3e-12 of the mean absolute value of
   the band in the measured cases (spectra over 300 dB, up to 2^20 bins).
