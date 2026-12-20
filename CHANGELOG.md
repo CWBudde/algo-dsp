@@ -4,6 +4,30 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `measure/ir`: `Analyzer.FitDecay` fits the decay-plus-noise model
+  Σ Aᵢ·e^(−t/τᵢ) + N with one or two exponential terms to the energy of an
+  impulse response (Xiang & Goggans 2001, 2003), and `FitDecayFunction`
+  fits it to a backward integral that the caller supplies, for decays that
+  are not impulse responses. The model is fitted to the Schroeder integral
+  in dB on 100 points (`WithFitPoints`) by `optimize.LevenbergMarquardt` of
+  the new dependency `github.com/cwbudde/algo-linalg` v0.1.0, with an
+  analytic Jacobian and starting values from `Lundeby`. The fit starts 5 dB
+  down the integral of an impulse response (`WithFitStartLevel`,
+  `WithFitStartTime`) and leaves out the last 10 % of it. `DecayFit` holds
+  the terms sorted by decay time (amplitude, τ, T60, share, `TauError`,
+  `Resolved`), the noise power, the residual RMS in dB, the solver status
+  and the fitted range; `DecayFunction` and `Energy` evaluate the fitted
+  model. N is 0 when the response ends in digital silence or the noise term
+  has less than 1 % of the curve. On synthetic responses at 48 kHz (T60 0.3
+  to 3 s, peak-to-noise 30 to 90 dB, 20 seeds) T60 is within 3 % when the
+  response ends well inside the noise and within 5 % when it ends at the
+  crossover, where `CompensatedDecayTimes` reports nothing below 45 dB
+  peak-to-noise; two slopes are recovered when τ₂/τ₁ ≥ 2 and the slow term
+  dominates over at least 10 dB above the noise. New errors:
+  `ErrNonFinite`, `ErrNegativeDecay`, `ErrSlopeCount`, `ErrTooShort`.
+
 ### Changed
 
 - `dsp/spectrum`: `SmoothFractionalOctave` and `SmoothFractionalOctaveInto`
