@@ -45,6 +45,22 @@
 // and make Inverse return [ErrWindowSumZero]; with PadNone this includes the
 // first sample whenever the window starts with a zero (periodic Hann).
 //
+// # Averaged periodogram
+//
+// [Transform.Welch] and [Transform.WelchInto] average the squared magnitudes
+// of the frames of a signal into one power spectrum (Welch 1967), with the
+// window, the hop and the padding of the Transform. The sum is divided by
+// the energy of the window over the samples the frames hold, so white noise
+// of variance σ² reads σ² per bin. With PadZero the frames run one further
+// than [Transform.FrameCount], to the first centre that is not below the end
+// of the signal, and a frame that reaches past the signal counts with the
+// part of its window that lies on it: a signal shorter than one frame is
+// read at its level. The values are float64 for both precisions.
+//
+// P. D. Welch, "The use of fast Fourier transform for the estimation of
+// power spectra: a method based on time averaging over short, modified
+// periodograms", IEEE Trans. Audio Electroacoust. 15(2), 70-73, 1967.
+//
 // # Concurrency
 //
 // A Transform owns scratch buffers, so its methods must not be called

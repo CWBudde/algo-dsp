@@ -35,6 +35,10 @@ var (
 	// ErrWindowSumZero reports an output sample of [Transform.Inverse] that
 	// no frame covers with a non-zero window value.
 	ErrWindowSumZero = errors.New("stft: window sum is zero")
+	// ErrNoFrame reports a signal that holds no frame for
+	// [Transform.Welch]: an empty one, or with PadNone one shorter than
+	// nfft.
+	ErrNoFrame = errors.New("stft: signal holds no frame")
 )
 
 // windowSumFloor is the smallest window-sum-square for which Inverse still
