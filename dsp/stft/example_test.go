@@ -103,3 +103,76 @@ func ExampleSTFT_FrameInto() {
 	// Output:
 	// 20 frames, bin 16 = 107.5
 }
+
+func ExampleSTFT_Welch() {
+	const (
+		sampleRate = 8000.0
+		nfft       = 256
+		amplitude  = 0.5
+	)
+
+	// 1 kHz sine, 1 s: the centre of bin 32.
+	x := make([]float64, 8000)
+	for i := range x {
+		x[i] = amplitude * math.Sin(2*math.Pi*1000*float64(i)/sampleRate)
+	}
+
+	// Segments that overlap by half and lie in the signal, as in Welch's paper.
+	s, err := stft.New(nfft, nfft/2, stft.WithCenter(stft.PadNone))
+	if err != nil {
+		panic(err)
+	}
+
+	power, err := s.Welch(x)
+	if err != nil {
+		panic(err)
+	}
+
+	peak := 0
+
+	for k := range power {
+		if power[k] > power[peak] {
+			peak = k
+		}
+	}
+
+	// Under the periodic Hann window a sine of amplitude A reads A²·nfft/6.
+	fmt.Printf("bins=%d peak=%.0f Hz amplitude=%.3f\n", len(power), float64(peak)*sampleRate/nfft, math.Sqrt(6*power[peak]/nfft))
+	// Output:
+	// bins=129 peak=1000 Hz amplitude=0.500
+}
+
+func ExampleSTFT_WelchInto() {
+	const nfft = 64
+
+	// A signal shorter than one frame: 20 samples of ±1, a power of 1.
+	x := make([]float64, 20)
+	for i := range x {
+		x[i] = float64(1 - 2*(i%2))
+	}
+
+	// The default framing centres the frames and continues the signal by
+	// zeros; a frame counts with the part of its window that lies on the
+	// signal, so the level is read as it is.
+	s, err := stft.New(nfft, nfft/2)
+	if err != nil {
+		panic(err)
+	}
+
+	power := make([]float64, s.Bins())
+
+	err = s.WelchInto(power, x)
+	if err != nil {
+		panic(err)
+	}
+
+	// The mean of the two-sided spectrum is the mean square of the signal.
+	sum := power[0] + power[nfft/2]
+	for _, p := range power[1 : nfft/2] {
+		sum += 2 * p
+	}
+
+	fmt.Printf("mean square=%.3f\n", sum/nfft)
+	// Output:
+	// mean square=1.000
+}

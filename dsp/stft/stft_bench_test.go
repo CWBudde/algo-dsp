@@ -78,3 +78,37 @@ func BenchmarkInverse(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkWelchInto averages a signal of 10 s at 48 kHz in segments of
+// 32768 samples that overlap by half: 31 centred frames with zero padding,
+// 28 frames without padding.
+func BenchmarkWelchInto(b *testing.B) {
+	for _, bc := range []struct {
+		name    string
+		padding stft.Padding
+	}{
+		{"PadZero", stft.PadZero},
+		{"PadNone", stft.PadNone},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			s, err := stft.New(32768, 16384, stft.WithCenter(bc.padding))
+			if err != nil {
+				b.Fatal(err)
+			}
+
+			x := testutil.DeterministicNoise(1, 1, 480000)
+			dst := make([]float64, s.Bins())
+
+			b.ReportAllocs()
+			b.SetBytes(int64(8 * len(x)))
+			b.ResetTimer()
+
+			for b.Loop() {
+				err := s.WelchInto(dst, x)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
