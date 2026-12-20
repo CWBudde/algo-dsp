@@ -106,3 +106,51 @@ func ExampleAnalyzer_AnalyzeBands() {
 	// 1995 Hz: T20 = 0.8 s
 	// 3981 Hz: T20 = 0.8 s
 }
+
+func ExampleAnalyzer_FitDecay() {
+	const fs = 48000.0
+
+	fit, err := ir.NewAnalyzer(fs).FitDecay(noisyIR(fs), 1)
+	if err != nil {
+		panic(err)
+	}
+
+	fmt.Printf("T60   = %.2f s\n", fit.Terms[0].T60)
+	fmt.Printf("noise = %.1f dB\n", 10*math.Log10(fit.NoisePower))
+	fmt.Printf("fitted from %.2f s to %.2f s, residual %.2f dB RMS\n", fit.Start, fit.End, fit.ResidualRMSDB)
+
+	// The fitted backward integral, normalised to its value at the start
+	// of the fit, 0.5 s later.
+	fmt.Printf("decay over 0.5 s = %.1f dB\n", 10*math.Log10(fit.DecayFunction(fit.Start+0.5)/fit.DecayFunction(fit.Start)))
+
+	// Output:
+	// T60   = 0.80 s
+	// noise = -50.0 dB
+	// fitted from 0.07 s to 1.17 s, residual 0.04 dB RMS
+	// decay over 0.5 s = -32.5 dB
+}
+
+// FitDecayFunction takes a backward integral computed by the caller, here
+// the energy of a decay after it stops, summed backwards per sample.
+func ExampleFitDecayFunction() {
+	const fs = 48000.0
+
+	h := noisyIR(fs)
+	curve := make([]float64, len(h))
+
+	var sum float64
+	for i := len(h) - 1; i >= 0; i-- {
+		sum += h[i] * h[i]
+		curve[i] = sum
+	}
+
+	fit, err := ir.FitDecayFunction(curve[4800:], 1/fs, 1)
+	if err != nil {
+		panic(err)
+	}
+
+	fmt.Printf("T60 = %.2f s, resolved: %v\n", fit.Terms[0].T60, fit.Terms[0].Resolved)
+
+	// Output:
+	// T60 = 0.80 s, resolved: true
+}
