@@ -269,11 +269,17 @@ func (a *Analyzer) lundebyEnergy(energy []float64, cfg decayConfig) (LundebyResu
 	noise := mean(energy[tailStart:])
 
 	if noise <= 0 {
-		// The last sample of energy[:active] is non-zero, so this recursion
-		// takes the noise path and does not come back here.
+		// Trailing zeros: retry without them. The last sample of
+		// energy[:active] is non-zero, so the retry takes the noise path
+		// unless the mean of its tail underflows to 0 as well; with
+		// active == n (a tail of subnormal energies whose mean rounds to 0)
+		// there are no zeros to strip and the retry would not end, so the
+		// tail counts as digital silence.
 		active := lastNonZero + 1
-		if res, err := a.lundebyEnergy(energy[:active], cfg); err == nil && endsInNoisePlateau(res, active, fs) {
-			return res, nil
+		if active < n {
+			if res, err := a.lundebyEnergy(energy[:active], cfg); err == nil && endsInNoisePlateau(res, active, fs) {
+				return res, nil
+			}
 		}
 
 		return a.silentTailDecay(energy, lastNonZero, cfg)
