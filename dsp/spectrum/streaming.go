@@ -191,7 +191,8 @@ func PowerToDBInto(dst, power []float64, windowSum float64, fftSize int) error {
 //
 // The bands, the O(len(values)) cost and the accuracy are those of
 // SmoothFractionalOctave, with which the results agree bit for bit: every
-// output differs from the exact band mean m by less than 2.3e-16·|m|, and
+// output differs from the exact band mean m by less than 2.3e-16·|m| (for m
+// and the band sum in the normal range), and
 // from the sequential band sums of versions up to v0.18.0 by at most
 // 1.3e-12·mean(|v|) of the band in the measured cases.
 func SmoothFractionalOctaveInto(dst, freqHz, values []float64, fraction int) error {
