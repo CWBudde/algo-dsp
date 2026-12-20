@@ -39,6 +39,9 @@ var (
 	// [Transform.Welch]: an empty one, or with PadNone one shorter than
 	// nfft.
 	ErrNoFrame = errors.New("stft: signal holds no frame")
+	// ErrOverlap reports a destination of [Transform.WelchInto] that shares
+	// samples with the signal.
+	ErrOverlap = errors.New("stft: destination overlaps the signal")
 )
 
 // windowSumFloor is the smallest window-sum-square for which Inverse still

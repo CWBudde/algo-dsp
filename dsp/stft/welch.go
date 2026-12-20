@@ -2,6 +2,8 @@ package stft
 
 import (
 	"fmt"
+
+	"github.com/cwbudde/algo-dsp/dsp/core"
 )
 
 // Welch returns the averaged periodogram of x (Welch 1967): the squared
@@ -56,6 +58,10 @@ func (t *Transform[F, C]) Welch(x []F) ([]float64, error) {
 // periodic Hann; Welch's paper uses segments that overlap by half, which is
 // a hop of nfft/2.
 //
+// The bins are summed in dst while the frames of x are read, so dst[:Bins()]
+// must not share samples with x: that gives [ErrOverlap], and neither slice
+// is written. A dst that reaches x only behind its Bins() values is accepted.
+//
 // WelchInto does not allocate. It uses the scratch buffers of the Transform
 // and must not be called concurrently. It returns [ErrShortDst] for a dst
 // shorter than Bins(), [ErrNoFrame] for an empty signal, and
@@ -65,12 +71,18 @@ func (t *Transform[F, C]) WelchInto(dst []float64, x []F) error {
 		return fmt.Errorf("%w: dst has %d bins, need %d", ErrShortDst, len(dst), t.bins)
 	}
 
+	dst = dst[:t.bins]
+
+	// Only a float64 signal can lie on the float64 bins.
+	if xs, ok := any(x).([]float64); ok && core.Overlaps(dst, xs) {
+		return fmt.Errorf("%w: dst[:%d] and x share samples", ErrOverlap, t.bins)
+	}
+
 	frames, err := t.welchFrames(len(x))
 	if err != nil {
 		return err
 	}
 
-	dst = dst[:t.bins]
 	clear(dst)
 
 	whole := 0.0
