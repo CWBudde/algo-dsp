@@ -18,7 +18,7 @@ All notable changes to this project are documented in this file.
   `WithFitStartTime`) and leaves out the last 10 % of it. `DecayFit` holds
   the terms sorted by decay time (amplitude, τ, T60, share, `TauError`,
   `Resolved`), the noise power, the residual RMS in dB, the solver status
-  and the fitted range; `DecayFunction` and `Energy` evaluate the fitted
+  (`FitStatus`, a type of this package) and the fitted range; `DecayFunction` and `Energy` evaluate the fitted
   model. N is 0 when the response ends in digital silence or the noise term
   has less than 1 % of the curve. On synthetic responses at 48 kHz (T60 0.3
   to 3 s, peak-to-noise 30 to 90 dB, 20 seeds) T60 is within 3 % when the
