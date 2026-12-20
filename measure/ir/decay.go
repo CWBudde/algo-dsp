@@ -238,15 +238,25 @@ func (a *Analyzer) Lundeby(ir []float64, opts ...DecayOption) (LundebyResult, er
 }
 
 func (a *Analyzer) lundeby(ir []float64, cfg decayConfig) (LundebyResult, error) {
-	fs := a.SampleRate
-	n := len(ir)
-
-	energy := make([]float64, n)
-	lastNonZero := -1
-
+	energy := make([]float64, len(ir))
 	for i, v := range ir {
 		energy[i] = v * v
-		if energy[i] > 0 {
+	}
+
+	return a.lundebyEnergy(energy, cfg)
+}
+
+// lundebyEnergy is [Analyzer.Lundeby] on the squared impulse response
+// (energy[n] = ir[n]², or any non-negative energy sequence). It does not
+// modify energy.
+func (a *Analyzer) lundebyEnergy(energy []float64, cfg decayConfig) (LundebyResult, error) {
+	fs := a.SampleRate
+	n := len(energy)
+
+	lastNonZero := -1
+
+	for i, e := range energy {
+		if e > 0 {
 			lastNonZero = i
 		}
 	}
@@ -259,10 +269,10 @@ func (a *Analyzer) lundeby(ir []float64, cfg decayConfig) (LundebyResult, error)
 	noise := mean(energy[tailStart:])
 
 	if noise <= 0 {
-		// The last sample of ir[:active] is non-zero, so this recursion
+		// The last sample of energy[:active] is non-zero, so this recursion
 		// takes the noise path and does not come back here.
 		active := lastNonZero + 1
-		if res, err := a.lundeby(ir[:active], cfg); err == nil && endsInNoisePlateau(res, active, fs) {
+		if res, err := a.lundebyEnergy(energy[:active], cfg); err == nil && endsInNoisePlateau(res, active, fs) {
 			return res, nil
 		}
 
