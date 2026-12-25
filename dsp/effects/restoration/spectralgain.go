@@ -57,10 +57,12 @@ type SpectralGainConfig struct {
 	// so every gain is 1. math.Inf(1) removes the floor.
 	MaxAttenuationDB float64
 	// OverSubtraction is the factor β on the noise power of GainSubtraction.
-	// It must be positive for that rule; the other rules ignore it.
+	// It must be finite, and positive for that rule; the other rules do not
+	// use it and accept 0.
 	OverSubtraction float64
 	// GateThreshold is the power ratio γ (not dB) at which GainGate opens. It
-	// must be positive for that rule; the other rules ignore it.
+	// must be finite, and positive for that rule; the other rules do not use
+	// it and accept 0.
 	GateThreshold float64
 	// DecisionWeight is α in [0, 1) of the decision-directed a-priori SNR of
 	// GainWiener (Ephraim & Malah 1984, eq. 51),
@@ -69,7 +71,7 @@ type SpectralGainConfig struct {
 	//
 	// The estimate of the previous frame is related to the noise of that
 	// frame, as in the paper. G is the gain after all smoothing. Zero leaves
-	// ξ = max(γ−1, 0). The other rules ignore it.
+	// ξ = max(γ−1, 0). The other rules do not use it.
 	DecisionWeight float64
 	// RiseSmoothing is the weight in [0, 1) of the previous gain while the
 	// gain rises: G(λ) = w·G(λ−1) + (1−w)·target. Zero opens at once.
@@ -120,13 +122,16 @@ func DefaultSpectralGainConfig(bins int) SpectralGainConfig {
 //
 // Power and noise are unnormalised powers |Y|² in the same units, as
 // [NoiseProfile] and [MinimumStatistics] use them; only their ratio matters.
-// A bin with a noise power of 0 gets a gain of 1, also when it is silent, and a
-// silent bin in noise gets the floor, both before smoothing. After a frame
-// without noise a bin that held a signal counts as an unbounded SNR in the
-// decision-directed estimate, and a silent one as an SNR of 0.
+// Before the smoothing over time and over bins, a bin with a noise power of 0
+// has a gain of 1, also when it is silent, and a silent bin in noise has the
+// floor; under GainWiener with a decision weight the frame before a silent one
+// can still hold its gain up. After a frame without noise a bin that held a
+// signal counts as an unbounded SNR in the decision-directed estimate, and a
+// silent one as an SNR of 0.
 //
 // Process and GainsInto do not allocate and share one state: call one of them
-// once per frame. One caller owns a SpectralGain.
+// once per frame. One caller owns a SpectralGain. The zero value has no bins;
+// use [NewSpectralGain].
 //
 // Y. Ephraim and D. Malah, "Speech enhancement using a minimum mean-square
 // error short-time spectral amplitude estimator", IEEE Trans. Acoust. Speech
@@ -403,8 +408,12 @@ func (c *gainCore) decide(k int, estimate, noise float64) {
 	switch {
 	case c.decisionWeight == 0 || estimate == 0:
 		c.decision[k] = 0
+	case noise == 0:
+		// Not left to the division: it gives −Inf for a noise of −0 and NaN
+		// if the product with a subnormal estimate rounds to 0.
+		c.decision[k] = math.Inf(1)
 	default:
-		c.decision[k] = c.decisionWeight * estimate / noise // +Inf without noise
+		c.decision[k] = c.decisionWeight * estimate / noise
 	}
 }
 
