@@ -355,6 +355,7 @@ func TestSpectralGainEdgePowers(t *testing.T) {
 				{"silence without noise", 0, 0, 1},
 				{"negative zero noise", 1, math.Copysign(0, -1), 1},
 				{"silence in noise", 0, 1, floor},
+				{"negative zero power", math.Copysign(0, -1), 1, floor},
 				{"silence in the smallest noise", 0, tiny, floor},
 				{"overflowing ratio", huge, tiny, 1},
 				{"largest power without noise", huge, 0, 1},
@@ -382,12 +383,42 @@ func TestSpectralGainEdgePowers(t *testing.T) {
 		t.Fatalf("gains after a frame without noise: %v", got)
 	}
 
+	// The same for the zeros and powers that make α·estimate/noise something
+	// else than +Inf: a negative zero, and an estimate that rounds to 0.
+	negativeZero := math.Copysign(0, -1)
+
+	for _, c := range []struct{ weight, power, noise float64 }{
+		{0.96, 1, negativeZero}, {0.3, tiny, 0}, {0.3, tiny, negativeZero}, {0.96, huge, 0},
+	} {
+		cfg := plainGain(1, GainWiener)
+		cfg.DecisionWeight = c.weight
+		g := newGain(t, cfg)
+		gainsOf(t, g, []float64{c.power}, []float64{c.noise})
+
+		for frame, want := range []float64{1, c.weight / (1 + c.weight)} {
+			if got := gainsOf(t, g, []float64{1}, []float64{1})[0]; !near(got, want, 1e-14) {
+				t.Fatalf("%+v: gain %v in frame %d with noise, want %v", c, got, frame, want)
+			}
+		}
+	}
+
 	// Apart from the smoothing: noise that vanishes opens the gain gradually.
 	smooth := plainGain(1, GainSubtraction)
 	smooth.RiseSmoothing, smooth.StartAtFloor = 0.5, true
 
 	if got, floor := gainsOf(t, newGain(t, smooth), []float64{1}, []float64{0})[0], math.Pow(10, -1.5); !near(got, (1+floor)/2, 1e-15) {
 		t.Fatalf("smoothed gain without noise %g", got)
+	}
+}
+
+// The gate is open at its threshold.
+func TestSpectralGainGateThreshold(t *testing.T) {
+	cfg := plainGain(2, GainGate)
+	cfg.GateThreshold = 4
+
+	got := gainsOf(t, newGain(t, cfg), []float64{8, math.Nextafter(8, 0)}, []float64{2, 2})
+	if got[0] != 1 || got[1] > 0.04 {
+		t.Fatalf("gains at and below the threshold: %v", got)
 	}
 }
 
@@ -455,6 +486,10 @@ func TestSpectralGainDefaultsMatchNoiseReducer(t *testing.T) {
 	rng := rand.New(rand.NewPCG(11, 12))
 	profile := referenceProfile(t, rng, -4, 4)
 	noise := profile.Powers()
+
+	if got := DefaultSpectralGainConfig(1); got.MaxAttenuationDB != 24 || got.Rule != GainWiener {
+		t.Fatalf("defaults %+v", got)
+	}
 
 	for k := range noise {
 		noise[k] = math.Max(noise[k], 1e-24)
@@ -583,6 +618,9 @@ func TestSpectralGainRejectsInvalidConfig(t *testing.T) {
 		"negative attenuation":      func(c *SpectralGainConfig) { c.MaxAttenuationDB = -1 },
 		"NaN attenuation":           func(c *SpectralGainConfig) { c.MaxAttenuationDB = nan },
 		"subtraction without β":     func(c *SpectralGainConfig) { c.Rule, c.OverSubtraction = GainSubtraction, 0 },
+		"NaN β":                     func(c *SpectralGainConfig) { c.OverSubtraction = nan },
+		"infinite threshold":        func(c *SpectralGainConfig) { c.GateThreshold = inf },
+		"NaN neighbour weight":      func(c *SpectralGainConfig) { c.NeighbourWeight = nan },
 		"negative β":                func(c *SpectralGainConfig) { c.OverSubtraction = -1 },
 		"infinite β":                func(c *SpectralGainConfig) { c.OverSubtraction = inf },
 		"gate without threshold":    func(c *SpectralGainConfig) { c.Rule, c.GateThreshold = GainGate, 0 },
@@ -603,6 +641,10 @@ func TestSpectralGainRejectsInvalidConfig(t *testing.T) {
 		if _, err := NewSpectralGain(cfg); err == nil {
 			t.Errorf("%s accepted", name)
 		}
+	}
+
+	if _, err := NewSpectralGain(DefaultSpectralGainConfig(1 << 20)); err != nil {
+		t.Fatal(err)
 	}
 
 	// The constant of a rule that is not selected may be left out.
