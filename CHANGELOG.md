@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [v0.20.0] - 2026-12-25
+
 ### Added
 
 - `dsp/effects/restoration`: `SpectralGain` computes a gain per bin from the
@@ -21,8 +23,8 @@ All notable changes to this project are documented in this file.
   `NoiseReducer`. The decision-directed estimate relates the previous frame to
   the noise of that frame, as in the paper. The gains start open or, with
   `StartAtFloor`, at the floor as those of `NoiseReducer` do. A bin without
-  noise has the gain 1 before smoothing. `NoiseReducer` now shares the code; its output is the
-  same bit for bit.
+  noise has the gain 1 before smoothing. `NoiseReducer` now shares the code;
+  its output is the same bit for bit.
 
 ## [v0.19.0] - 2026-12-20
 
