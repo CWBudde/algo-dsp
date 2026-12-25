@@ -4,6 +4,26 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `dsp/effects/restoration`: `SpectralGain` computes a gain per bin from the
+  power of a frame and a noise power spectrum that is passed with every frame,
+  so the noise may change over time (late reverberation, a running estimate).
+  `Process` applies the gains to the bins in place, `GainsInto` returns them
+  for use on several channels; neither allocates. It has the three rules of
+  `NoiseReducer` as `GainWiener`, `GainSubtraction` and `GainGate`, with the
+  over-subtraction factor, the gate threshold, the maximum attenuation, the
+  decision-directed weight (Ephraim & Malah 1984), the smoothing of rising and
+  falling gains and the weight of the five-bin neighbourhood as settings of
+  `SpectralGainConfig`. The weights over time are per frame. Zero switches a
+  smoothing off, and with all of them off the gain of a frame depends on that
+  frame alone; `DefaultSpectralGainConfig` returns the settings of
+  `NoiseReducer`. The decision-directed estimate relates the previous frame to
+  the noise of that frame, as in the paper. The gains start open or, with
+  `StartAtFloor`, at the floor as those of `NoiseReducer` do. A bin without
+  noise has the gain 1. `NoiseReducer` now shares the code; its output is the
+  same bit for bit.
+
 ## [v0.19.0] - 2026-12-20
 
 ### Added
