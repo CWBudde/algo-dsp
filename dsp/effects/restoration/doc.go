@@ -10,6 +10,15 @@
 // reduce isolated musical-noise peaks. These are deterministic algorithms, not
 // a guarantee of perceptual transparency on arbitrary recordings.
 //
+// [NoiseReducer] applies these gains with a captured [NoiseProfile] and fixed
+// smoothing. [SpectralGain] has the same three rules for a noise power spectrum
+// that the caller passes with every frame, such as the late reverberation of a
+// room, with the constants and each smoothing as a setting; the gains can be
+// applied to the bins or returned for use on several channels. Its a-priori SNR
+// is the decision-directed estimate of Y. Ephraim and D. Malah, "Speech
+// enhancement using a minimum mean-square error short-time spectral amplitude
+// estimator", IEEE Trans. Acoust. Speech Signal Process. 32(6), 1984.
+//
 // [MinimumStatistics] tracks the noise power spectral density of a running
 // stream without a noise-only capture, by minimum statistics (R. Martin,
 // "Noise power spectral density estimation based on optimal smoothing and

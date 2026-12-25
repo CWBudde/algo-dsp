@@ -60,12 +60,12 @@ func (p *NoiseProfile) Frames() int64 {
 func (p *NoiseProfile) Powers() []float64 { return append([]float64(nil), p.power...) }
 
 // NoiseReducer applies profile-based Wiener, subtraction or gate gains. Scratch
-// is owned by one caller; ProcessSpectrum is allocation-free.
+// is owned by one caller; ProcessSpectrum is allocation-free. [SpectralGain] has
+// the same rules for a noise power that changes, with their constants as
+// settings.
 type NoiseReducer struct {
-	profile                 []float64
-	gain, previous, scratch []float64
-	floor                   float64
-	method                  string
+	gainCore
+	profile, power []float64
 }
 
 // NewNoiseReducer freezes a profile. reductionDB is the maximum attenuation
@@ -75,12 +75,40 @@ func NewNoiseReducer(profile *NoiseProfile, reductionDB float64, method string) 
 		return nil, fmt.Errorf("restoration.reduce: invalid profile or settings")
 	}
 
-	n := len(profile.power)
+	rule := GainWiener
 
-	r := &NoiseReducer{profile: profile.Powers(), gain: make([]float64, n), previous: make([]float64, n), scratch: make([]float64, n), floor: math.Pow(10, -reductionDB/20), method: method}
-	for i := range r.gain {
-		r.gain[i] = r.floor
+	switch method {
+	case "subtraction":
+		rule = GainSubtraction
+	case "gate":
+		rule = GainGate
 	}
+
+	r := &NoiseReducer{
+		gainCore: gainCore{
+			rule:            rule,
+			overSubtraction: 1.5,
+			gateThreshold:   2,
+			floor:           math.Pow(10, -reductionDB/20),
+			decisionWeight:  0.96,
+			instantWeight:   0.04,
+			rise:            0.18,
+			fall:            0.08,
+			neighbourWeight: 0.1,
+			ownWeight:       0.9,
+			low:             0,
+			high:            math.Inf(1),
+			maxPrioriSNR:    math.Inf(1),
+		},
+		profile: profile.Powers(),
+		power:   make([]float64, len(profile.power)),
+	}
+	for k := range r.profile {
+		r.profile[k] = math.Max(r.profile[k], 1e-24)
+	}
+
+	r.allocate(len(r.profile))
+	r.reset(r.floor)
 
 	return r, nil
 }
@@ -98,55 +126,17 @@ func (r *NoiseReducer) ProcessSpectrum(bins []complex128) error {
 	}
 
 	for k, b := range bins {
-		power := real(b)*real(b) + imag(b)*imag(b)
-		noise := math.Max(r.profile[k], 1e-24)
-		gamma := power / noise
-		gain := 1.0
-
-		switch r.method {
-		case "wiener":
-			xi := 0.96*r.previous[k]/noise + 0.04*math.Max(gamma-1, 0)
-			gain = xi / (1 + xi)
-		case "subtraction":
-			gain = math.Sqrt(math.Max(0, 1-1.5/math.Max(gamma, 1e-24)))
-		case "gate":
-			if gamma < 2 {
-				gain = r.floor
-			}
-		}
-
-		r.scratch[k] = math.Max(r.floor, math.Min(1, gain))
+		r.power[k] = real(b)*real(b) + imag(b)*imag(b)
 	}
 
-	for k, b := range bins {
-		// A five-bin neighbourhood suppresses isolated random gain openings.
-		sum, weight := 0.0, 0.0
+	r.update(r.power, r.profile)
 
-		for j := max(0, k-2); j <= min(len(bins)-1, k+2); j++ {
-			w := float64(3 - absInt(j-k))
-			sum += r.scratch[j] * w
-			weight += w
-		}
-
-		target := 0.9*r.scratch[k] + 0.1*sum/weight
-
-		coefficient := 0.18
-		if target < r.gain[k] {
-			coefficient = 0.08
-		}
-
-		r.gain[k] += coefficient * (target - r.gain[k])
-		bins[k] = b * complex(r.gain[k], 0)
-		r.previous[k] = real(bins[k])*real(bins[k]) + imag(bins[k])*imag(bins[k])
+	// The estimate for the next frame is the power of the rounded output bin,
+	// where SpectralGain takes G²·|Y|².
+	for k, gain := range r.gain {
+		bins[k] *= complex(gain, 0)
+		r.decide(k, real(bins[k])*real(bins[k])+imag(bins[k])*imag(bins[k]), r.profile[k])
 	}
 
 	return nil
-}
-
-func absInt(x int) int {
-	if x < 0 {
-		return -x
-	}
-
-	return x
 }
