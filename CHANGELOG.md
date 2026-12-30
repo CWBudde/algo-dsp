@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `dsp/signal`: `Normalize` returns an error for a NaN or infinite sample and
+  for a NaN or infinite target peak. Until now data of only NaN, or of NaN and
+  zeros, came back as silence without an error, a NaN beside a signal stayed
+  in the output, and an infinite sample turned the finite ones into zeros. A
+  subnormal peak whose gain exceeds the float64 range now reaches the target
+  instead of giving NaN and infinite samples. The output for all other input
+  is the same bit for bit.
+
 ## [v0.20.0] - 2026-12-25
 
 ### Added

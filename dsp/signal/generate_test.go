@@ -240,6 +240,51 @@ func TestNormalize(t *testing.T) {
 	}
 }
 
+func TestNormalizeRejectsNonFinite(t *testing.T) {
+	nan, inf := math.NaN(), math.Inf(1)
+
+	for _, tc := range []struct {
+		name   string
+		data   []float64
+		target float64
+	}{
+		{"only NaN", []float64{nan, nan}, 1},
+		{"NaN and silence", []float64{0, nan, 0}, 1},
+		{"NaN beside a signal", []float64{0.5, nan, -0.25}, 1},
+		{"positive infinity", []float64{0.5, inf}, 1},
+		{"negative infinity", []float64{math.Inf(-1), 0.5}, 1},
+		{"NaN with a zero target", []float64{nan, 0.5}, 0},
+		{"NaN target", []float64{0.5}, nan},
+		{"infinite target", []float64{0.5, 0}, inf},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := Normalize(tc.data, tc.target)
+			if err == nil {
+				t.Fatalf("Normalize(%v, %v) = %v, want an error", tc.data, tc.target, out)
+			}
+
+			if out != nil {
+				t.Errorf("Normalize(%v, %v) returned %v with its error", tc.data, tc.target, out)
+			}
+		})
+	}
+}
+
+// The gain for a peak this small exceeds the float64 range, and an infinite
+// gain times a zero sample is NaN.
+func TestNormalizeSubnormalPeak(t *testing.T) {
+	out, err := Normalize([]float64{0, 1e-310, -5e-311}, 0.5)
+	if err != nil {
+		t.Fatalf("Normalize() error = %v", err)
+	}
+
+	for i, want := range []float64{0, 0.5, -0.25} {
+		if math.IsNaN(out[i]) || math.Abs(out[i]-want) > 1e-12 {
+			t.Errorf("out[%d] = %v, want %v", i, out[i], want)
+		}
+	}
+}
+
 func TestMultisineLength(t *testing.T) {
 	g := NewGenerator(core.WithSampleRate(48000))
 

@@ -248,9 +248,11 @@ func (g *Generator) PinkNoise(amplitude float64, samples int) ([]float64, error)
 }
 
 // Normalize scales data to target peak amplitude and returns a new slice.
+// Silence stays silence. It is an error if data is empty or holds a NaN or
+// infinite sample, or if targetPeak is negative, NaN or infinite.
 func Normalize(data []float64, targetPeak float64) ([]float64, error) {
-	if targetPeak < 0 {
-		return nil, fmt.Errorf("normalize target peak must be >= 0: %f", targetPeak)
+	if targetPeak < 0 || math.IsNaN(targetPeak) || math.IsInf(targetPeak, 0) {
+		return nil, fmt.Errorf("normalize target peak must be finite and >= 0: %f", targetPeak)
 	}
 
 	if len(data) == 0 {
@@ -259,7 +261,13 @@ func Normalize(data []float64, targetPeak float64) ([]float64, error) {
 
 	maxAbs := 0.0
 
-	for _, v := range data {
+	for i, v := range data {
+		// A NaN compares false with every peak, so the search below would
+		// pass over it and report the peak of the other samples.
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil, fmt.Errorf("normalize input must be finite: sample %d is %f", i, v)
+		}
+
 		av := math.Abs(v)
 		if av > maxAbs {
 			maxAbs = av
@@ -272,6 +280,15 @@ func Normalize(data []float64, targetPeak float64) ([]float64, error) {
 	}
 
 	scale := targetPeak / maxAbs
+	if math.IsInf(scale, 0) {
+		// The gain for a subnormal peak can exceed the float64 range.
+		for i, v := range data {
+			out[i] = v / maxAbs * targetPeak
+		}
+
+		return out, nil
+	}
+
 	for i, v := range data {
 		out[i] = v * scale
 	}
